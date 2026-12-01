@@ -2213,6 +2213,8 @@ window.initSolvePlayer = () => {
                         return;
                     }
 
+                    if (!document.getElementById('ind-overlay')?.classList.contains('hidden')) return;
+
                     const qIdx = currentQuiz.q.findIndex((q, i) => cur >= q.time && i > currentQIndex);
                     if (qIdx !== -1) {
                         currentQIndex = qIdx;
@@ -2530,6 +2532,7 @@ window.submitSoloTimeline = () => {
 window.finishSoloGame = async () => {
     if (soloGameFinished) return;
     soloGameFinished = true;
+    soloReviewActive = false;
 
     stopSpeechReader();
     window.switchScreen('finish');
