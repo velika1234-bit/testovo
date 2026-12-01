@@ -992,6 +992,7 @@ window.openLiveHost = async () => {
     sessionID = await createUniqueSessionPin();
     sessionDocId = sessionID;
     hostLeaderboardExpanded = false;
+    lastFetchedParticipants = [];
     liveActiveQIdx = -1;
     liveWrongAnswerThreshold = 2;
     hostReviewPlaybackActive = false;
