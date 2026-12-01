@@ -1952,8 +1952,11 @@ window.exportPDF = () => {
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>VideoQuiz - PDF</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;700;800&display=swap" rel="stylesheet"/>
 <style>
-  body{font-family:Arial,"Noto Sans",sans-serif; padding:18px; color:#111;}
+  body{font-family:"Noto Sans",Arial,sans-serif; padding:18px; color:#111;}
   h1{margin:0 0 6px; font-size:18px;}
   .meta{font-size:12px; color:#333; margin:2px 0;}
   .summary{margin:12px 0; padding:10px; border:1px solid #ddd; background:#fcfcfc; font-size:12px;}
@@ -1987,7 +1990,14 @@ window.exportPDF = () => {
   ${makeTable(analyticsHead, analyticsBody)}
 
   <script>
-    setTimeout(()=>window.print(), 250);
+    const printWhenReady = () => {
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(() => window.print()).catch(() => window.print());
+      } else {
+        window.print();
+      }
+    };
+    setTimeout(printWhenReady, 1200);
   </script>
 </body>
 </html>`;
