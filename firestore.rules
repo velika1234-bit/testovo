@@ -21,22 +21,36 @@ service cloud.firestore {
       );
     }
 
-    // Collection-group query for settings; clients query by role and keep only profile IDs.
-    match /{path=**}/settings/{settingId} {
-      allow list: if isAdmin() && resource.data.role == 'teacher';
+    function isPendingTeacherRequest(userId) {
+      return isOwner(userId)
+        && request.resource.data.keys().hasOnly([
+          'role', 'email', 'emailNormalized', 'accessLevel', 'requestedAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'role', 'email', 'emailNormalized', 'accessLevel', 'requestedAt'
+        ])
+        && request.resource.data.role == 'pending'
+        && request.resource.data.accessLevel == 'trial'
+        && request.resource.data.email is string
+        && request.resource.data.emailNormalized is string;
     }
 
-    // Teacher profile settings (admin can read/update all, user can manage own profile).
+    // Admin-only collection-group query used to list teachers and pending requests.
+    match /{path=**}/settings/{settingId} {
+      allow list: if isAdmin() && resource.data.role in ['teacher', 'pending'];
+    }
+
+    // Users may create only a pending teacher request. Only admins can promote or edit profiles.
     match /artifacts/videoquiz-ultimate-live/users/{userId}/settings/{settingId} {
       allow read: if settingId == 'profile' && (isOwner(userId) || isAdmin());
-      allow create: if settingId == 'profile' && (isOwner(userId) || isAdmin());
-      allow update: if settingId == 'profile' && (isOwner(userId) || isAdmin());
+      allow create: if settingId == 'profile' && (isAdmin() || isPendingTeacherRequest(userId));
+      allow update: if settingId == 'profile' && isAdmin();
       allow delete: if settingId == 'profile' && isAdmin();
     }
 
     // Teacher-owned private collections
     match /artifacts/videoquiz-ultimate-live/users/{userId}/{subCollection}/{docId} {
-      allow read, write: if isOwner(userId) || isAdmin();
+      allow read, write: if subCollection != 'settings' && (isOwner(userId) || isAdmin());
     }
 
     // Legacy teacher app scope support
