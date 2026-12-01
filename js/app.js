@@ -2074,6 +2074,10 @@ window.joinLiveSession = async () => {
             }
             if (Number.isInteger(participant.pendingQuestionIdx)) {
                 pendingLiveQuestionIdx = participant.pendingQuestionIdx;
+                if (pendingLiveQuestionIdx === -1 && liveQuestionClosed && lastAnsweredIdx !== liveActiveQIdx) {
+                    liveAnswerSubmitting = false;
+                    safeSetText('waiting-status-text', 'Въпросът е приключен.');
+                }
             }
             if (Number.isInteger(participant.lastAnsweredIdx)) {
                 if (participant.lastAnsweredIdx > lastAnsweredIdx) {
