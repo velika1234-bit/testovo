@@ -989,6 +989,17 @@ const processPendingLiveAnswer = async (participantRef, participant) => {
             const session = sessionSnap.data() || {};
             const startedAtMs = session.activeQ === questionIndex ? session.qStartedAt?.toMillis?.() : null;
             const submittedAtMs = participant.pendingAt?.toMillis?.();
+            const closedAtMs = session.answersClosedQ === questionIndex
+                ? session.answersClosedAt?.toMillis?.()
+                : null;
+            if (Number.isFinite(closedAtMs) && Number.isFinite(submittedAtMs) && submittedAtMs > closedAtMs) {
+                await updateDoc(participantRef, {
+                    pendingQuestionIdx: -1,
+                    pendingAnswer: null,
+                    pendingAt: null
+                });
+                return;
+            }
             if (Number.isFinite(startedAtMs) && Number.isFinite(submittedAtMs)) {
                 reactionMs = Math.max(0, submittedAtMs - startedAtMs);
             }
@@ -1065,7 +1076,7 @@ window.openLiveHost = async () => {
     try {
         await setDoc(getSessionRefById(sessionDocId), {
             activeQ: -1, status: 'waiting', hostId: user.uid, pin: sessionID, timestamp: serverTimestamp(),
-            totalPoints: totalPoints, answersClosedQ: -1, revealedCorrectAnswerQIdx: -1, correctAnswerText: ''
+            totalPoints: totalPoints, answersClosedQ: -1, answersClosedAt: null, revealedCorrectAnswerQIdx: -1, correctAnswerText: ''
         });
     } catch(e) {
         console.error(e);
@@ -1100,6 +1111,7 @@ window.openLiveHost = async () => {
         try {
             await updateDoc(getSessionRefById(sessionDocId), {
                 answersClosedQ: questionIndex,
+                answersClosedAt: serverTimestamp(),
                 revealedCorrectAnswerQIdx: shouldReveal ? questionIndex : -1,
                 correctAnswerText: shouldReveal ? getCorrectAnswerText(question) : ''
             });
@@ -1175,7 +1187,7 @@ window.initHostPlayer = () => {
                             hostAnswerRevealQuestionIdx = -1;
                             await updateDoc(getSessionRefById(sessionDocId), {
                                 activeQ: qIdx, qData: getPublicLiveQuestion(currentQuiz.q[qIdx]), status: 'active', qStartedAt: serverTimestamp(),
-                                answersClosedQ: -1, revealedCorrectAnswerQIdx: -1, correctAnswerText: ''
+                                answersClosedQ: -1, answersClosedAt: null, revealedCorrectAnswerQIdx: -1, correctAnswerText: ''
                             });
                             renderHostDashboard();
                         }
