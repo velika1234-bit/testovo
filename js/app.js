@@ -261,10 +261,11 @@ window.resolveTeacherUidFromCode = async (decoded) => {
             where('emailNormalized', '==', ownerEmail)
         );
         const normalizedSnap = await getDocs(normalizedQ);
-        if (normalizedSnap.size === 1) {
-            return normalizedSnap.docs[0].ref.parent.parent?.id || null;
+        const normalizedProfiles = normalizedSnap.docs.filter((d) => d.id === 'profile');
+        if (normalizedProfiles.length === 1) {
+            return normalizedProfiles[0].ref.parent.parent?.id || null;
         }
-        if (normalizedSnap.size > 1) {
+        if (normalizedProfiles.length > 1) {
             console.error('Ambiguous teacher match by emailNormalized:', ownerEmail);
             return null;
         }
@@ -274,10 +275,11 @@ window.resolveTeacherUidFromCode = async (decoded) => {
             where('email', '==', ownerEmail)
         );
         const fallbackSnap = await getDocs(fallbackQ);
-        if (fallbackSnap.size === 1) {
-            return fallbackSnap.docs[0].ref.parent.parent?.id || null;
+        const fallbackProfiles = fallbackSnap.docs.filter((d) => d.id === 'profile');
+        if (fallbackProfiles.length === 1) {
+            return fallbackProfiles[0].ref.parent.parent?.id || null;
         }
-        if (fallbackSnap.size > 1) {
+        if (fallbackProfiles.length > 1) {
             console.error('Ambiguous teacher match by email:', ownerEmail);
             return null;
         }
@@ -2806,7 +2808,7 @@ window.openAdminPanel = async function() {
       collectionGroup(db, 'settings'),
       where('role', '==', 'teacher')
     ));
-    const teachers = teachersSnap.docs.map((d) => {
+    const teachers = teachersSnap.docs.filter((d) => d.id === 'profile').map((d) => {
       const profile = d.data() || {};
       return {
         uid: d.ref.parent.parent?.id || '',
