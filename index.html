@@ -201,6 +201,7 @@
                         <button onclick="window.exportExcel()" class="bg-emerald-500 hover:bg-emerald-600 text-white px-6 py-4 rounded-xl font-black uppercase text-xs shadow-lg transition-all flex items-center gap-2"><i data-lucide="file-spreadsheet" class="w-4 h-4"></i> Excel</button>
                         <button onclick="window.exportPDF()" class="bg-slate-700 hover:bg-slate-800 text-white px-6 py-4 rounded-xl font-black uppercase text-xs shadow-lg transition-all flex items-center gap-2"><i data-lucide="file-text" class="w-4 h-4"></i> PDF</button>
                     </div>
+                    <button id="host-projector-btn" onclick="window.toggleHostProjectionMode()" class="hidden bg-white/10 hover:bg-white/20 px-5 py-4 rounded-xl font-black uppercase text-xs">Проекторен изглед</button>
                     <button onclick="window.finishLiveSession()" class="bg-rose-500 px-6 py-4 rounded-xl font-black uppercase text-xs shadow-lg">Край</button>
                     <button onclick="window.quitHostSession()" class="bg-white/10 px-6 py-4 rounded-xl font-black uppercase text-xs">Назад</button>
                 </div>
@@ -286,6 +287,21 @@
                         <span class="text-[10px] font-bold text-slate-500 mt-1">Сканирай за бърз вход</span>
                     </div>
                 </div>
+            </div>
+        </div>
+
+        <div id="host-projector-view" class="hidden fixed inset-0 z-[5000] h-screen w-screen overflow-y-auto bg-slate-950 text-white">
+            <div class="mx-auto flex min-h-screen w-full max-w-[1600px] flex-col p-5 sm:p-8 lg:p-10">
+                <header class="mb-6 flex flex-col gap-4 border-b border-white/10 pb-5 sm:flex-row sm:items-end sm:justify-between">
+                    <div>
+                        <p class="text-xs font-black uppercase tracking-[0.2em] text-indigo-300">VideoQuiz · Клас</p>
+                        <h1 class="mt-2 text-3xl font-black sm:text-5xl">Класиране</h1>
+                        <p id="host-projector-summary" class="mt-2 text-sm font-bold text-slate-300">0 участници</p>
+                    </div>
+                    <button onclick="window.exitHostProjectionMode()" class="self-start rounded-xl bg-white/10 px-5 py-3 text-xs font-black uppercase hover:bg-white/20 sm:self-auto">Изход от прожекцията</button>
+                </header>
+                <div id="host-projector-empty" class="hidden flex-1 items-center justify-center text-center text-lg font-bold text-slate-400">Класирането ще се появи след включването на учениците.</div>
+                <div id="host-projector-leaderboard" class="grid flex-1 grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-5"></div>
             </div>
         </div>
 
