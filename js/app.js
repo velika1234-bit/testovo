@@ -744,69 +744,97 @@ const saveLiveReportPdf = (item, stamp) => {
     const analyticsRows = Array.isArray(item?.analyticsRows) ? item.analyticsRows : [];
     const participants = Array.isArray(item?.participants) ? item.participants : [];
     const sortedParticipants = [...participants].sort((a, b) => (b?.score || 0) - (a?.score || 0));
-    const doc = withPdfDoc((pdf) => {
-        pdf.setFontSize(16);
-        pdf.text(`VideoQuiz - Live рапорт (${item?.sessionId || '-'})`, 40, 50);
-        pdf.setFontSize(10);
-        const topInfo = [
-            `Урок: ${item?.quizTitle || '-'}`,
-            `Дата: ${item?.timestampMs ? formatDate(item.timestampMs) : '-'}`,
-            `Участници: ${item?.participantsCount || 0}`,
-            `Резултат клас: ${item?.scoreLabel || '-'}`,
-            `Покритие: ${summary?.answerCoveragePct ?? 0}%`,
-            `Верни отговори (клас): ${summary?.classCorrectPct ?? 0}%`
-        ];
-        let y = 72;
-        topInfo.forEach((line) => {
-            pdf.text(line, 40, y);
-            y += 14;
-        });
-
-        const tableRows = sortedParticipants.map((p, idx) => {
-            const answersCount = Object.values(p?.answers || {}).filter((v) => v === true || v === false).length;
-            const correctCount = Object.values(p?.answers || {}).filter((v) => v === true).length;
-            const accuracy = answersCount > 0 ? Math.round((correctCount / answersCount) * 100) : 0;
-            return [idx + 1, p?.name || 'Участник', p?.score || 0, `${correctCount}/${answersCount}`, `${accuracy}%`];
-        });
-        if (typeof pdf.autoTable === 'function') {
-            pdf.autoTable({
-                startY: y + 8,
-                head: [['#', 'Участник', 'Точки', 'Верни/Отговорени', 'Точност']],
-                body: tableRows.length ? tableRows : [['-', 'Няма данни', '-', '-', '-']],
-                styles: { fontSize: 9 }
-            });
-            if (analyticsRows.length) {
-                pdf.autoTable({
-                    startY: pdf.lastAutoTable.finalY + 18,
-                    head: [['Въпрос', 'Верни', 'Грешни', 'Без отг.', 'Активност']],
-                    body: analyticsRows.map((row) => [
-                        `В${(row.qIdx ?? 0) + 1}`,
-                        row.correct ?? 0,
-                        row.wrong ?? 0,
-                        row.missing ?? 0,
-                        `${row.responseRatePct ?? 0}%`
-                    ]),
-                    styles: { fontSize: 8 }
-                });
-            }
-        } else {
-            pdf.setFontSize(10);
-            pdf.text('Участници:', 40, y + 14);
-            tableRows.slice(0, 18).forEach((row, index) => {
-                pdf.text(`${row[0]}. ${row[1]} - ${row[2]}т., ${row[3]}, ${row[4]}`, 40, y + 32 + (index * 13));
-            });
-            if (analyticsRows.length) {
-                pdf.text('Клас по въпроси:', 40, y + 280);
-                analyticsRows.slice(0, 12).forEach((row, index) => {
-                    pdf.text(`В${(row.qIdx ?? 0) + 1}: В ${row.correct ?? 0}, Г ${row.wrong ?? 0}, Без ${row.missing ?? 0}`, 40, y + 298 + (index * 13));
-                });
-            }
-        }
+    const escape = (value) => String(value ?? '')
+        .replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+        .replaceAll("'", '&#39;');
+    const makeTable = (headers, rows) => `
+        <table>
+            <thead><tr>${headers.map((header) => `<th>${escape(header)}</th>`).join('')}</tr></thead>
+            <tbody>${rows.length
+                ? rows.map((row) => `<tr>${row.map((cell) => `<td>${escape(cell)}</td>`).join('')}</tr>`).join('')
+                : `<tr><td colspan="${headers.length}">Няма данни</td></tr>`}</tbody>
+        </table>`;
+    const participantRows = sortedParticipants.map((participant, index) => {
+        const answers = Object.values(participant?.answers || {});
+        const answered = answers.filter((answer) => answer === true || answer === false).length;
+        const correct = answers.filter((answer) => answer === true).length;
+        const accuracy = answered ? Math.round((correct / answered) * 100) : 0;
+        return [index + 1, participant?.name || 'Участник', participant?.score || 0, `${correct}/${answered}`, `${accuracy}%`];
     });
-    if (!doc) return;
-    doc.save(`live_report_${item.sessionId || item.id}_${stamp}.pdf`);
+    const classQuestionRows = analyticsRows.map((row) => [
+        `В${(row.qIdx ?? 0) + 1}`,
+        row.questionText || '',
+        row.correct ?? 0,
+        row.wrong ?? 0,
+        row.missing ?? 0,
+        `${row.responseRatePct ?? 0}%`
+    ]);
+    const studentQuestionRows = sortedParticipants.flatMap((participant) => analyticsRows.map((row) => {
+        const qIdx = Number(row.qIdx) || 0;
+        const answers = participant?.answers || {};
+        const answer = answers[qIdx] ?? answers[String(qIdx)];
+        return [
+            participant?.name || 'Участник',
+            `В${qIdx + 1}`,
+            row.questionText || '',
+            answer === true ? 'Верен' : (answer === false ? 'Грешен' : 'Без отговор')
+        ];
+    }));
+    const html = `<!doctype html>
+<html lang="bg">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>live_report_${escape(item?.sessionId || item?.id || 'session')}_${escape(stamp)}</title>
+<style>
+    body{font-family:Arial,"Noto Sans",sans-serif;padding:24px;color:#111;font-size:12px}
+    h1{font-size:20px;margin:0 0 8px}
+    h2{font-size:15px;margin:22px 0 8px}
+    .meta{color:#444;margin:3px 0}
+    .summary{margin:14px 0;padding:10px;border:1px solid #ccc}
+    table{width:100%;border-collapse:collapse;margin:8px 0 18px;font-size:10px}
+    th,td{border:1px solid #999;padding:5px;text-align:left;vertical-align:top}
+    th{background:#e8eef8}
+    tr{break-inside:avoid}
+    thead{display:table-header-group}
+    @media print{body{padding:0}h2{break-after:avoid}}
+</style>
+</head>
+<body>
+    <h1>VideoQuiz — Live отчет (${escape(item?.sessionId || '—')})</h1>
+    <div class="meta">Урок: ${escape(item?.quizTitle || '—')}</div>
+    <div class="meta">Дата: ${escape(item?.timestampMs ? formatDate(item.timestampMs) : '—')}</div>
+    <div class="summary">
+        <div>Участници: <b>${escape(item?.participantsCount || participants.length)}</b></div>
+        <div>Резултат клас: <b>${escape(item?.scoreLabel || '—')}</b></div>
+        <div>Покритие на отговорите: <b>${escape(summary.answerCoveragePct ?? 0)}%</b></div>
+        <div>Верни отговори в класа: <b>${escape(summary.classCorrectPct ?? 0)}%</b></div>
+    </div>
+    <h2>Класиране и резултати</h2>
+    ${makeTable(['№','Ученик','Точки','Верни/Отговорени','Точност'], participantRows)}
+    <h2>Клас по въпроси</h2>
+    ${makeTable(['Въпрос','Текст','Верни','Грешни','Без отговор','Активност'], classQuestionRows)}
+    <h2>Ученик по въпроси</h2>
+    ${makeTable(['Ученик','№','Въпрос','Резултат'], studentQuestionRows)}
+    <script>
+        const printWhenReady = () => {
+            if (document.fonts && document.fonts.ready) {
+                document.fonts.ready.then(() => window.print()).catch(() => window.print());
+            } else {
+                window.print();
+            }
+        };
+        setTimeout(printWhenReady, 300);
+    </script>
+</body>
+</html>`;
+    const reportWindow = window.open('', '_blank');
+    if (!reportWindow) return window.showMessage('Браузърът блокира нов прозорец (pop-up). Разреши pop-ups и пробвай пак.', 'error');
+    reportWindow.document.open();
+    reportWindow.document.write(html);
+    reportWindow.document.close();
 };
-
 window.downloadSoloResult = (id) => {
     const item = soloResults.find((r) => r.id === id);
     if (!item) return window.showMessage("Записът не е намерен.", "error");
@@ -1459,11 +1487,6 @@ function renderHostDashboard() {
 
     const maxCompactRows = 10;
     const visibleLeaderboard = hostLeaderboardExpanded ? leaderboard : leaderboard.slice(0, maxCompactRows);
-    const renderRiskSignalsLine = (participant) => {
-        if (!hostLeaderboardExpanded || participant.riskSignals.length === 0) return '';
-        return `<div class="mt-1 text-[10px] text-amber-600 font-bold">Рискови сигнали: ${participant.riskSignals.join(', ')}</div>`;
-    };
-
     const rowsHtml = visibleLeaderboard
         .map((p, idx) => `
         <tr class="border-b transition-all hover:bg-slate-50 animate-pop">
@@ -1472,10 +1495,7 @@ function renderHostDashboard() {
                     <span class="text-slate-300 w-5">${idx+1}.</span>
                     <span class="text-lg">${escapeHTML(p.avatar || '👤')}</span>
                     <span class="truncate">${escapeHTML(p.name || 'Участник')}</span>
-                    ${p.riskSignals.length > 0 ? `<span class="text-[9px] font-black uppercase bg-amber-100 text-amber-700 px-2 py-1 rounded-lg">⚠ Риск</span>` : ''}
                 </div>
-                <div class="mt-1 text-[10px] text-slate-400 font-bold">Отг.: ${p.givenAnswers}/${quizQuestions.length || 0} · Точност: ${p.accuracy}%${p.bestReactionMs !== null ? ` · ⚡ ${(p.bestReactionMs / 1000).toFixed(2)}s` : ''}</div>
-                ${renderRiskSignalsLine(p)}
             </td>
             <td class="py-3 px-3 text-right"><span class="bg-indigo-100 text-indigo-600 px-3 py-1 rounded-xl font-black text-xs sm:text-sm">${p.score} / ${totalMax || 0}</span></td>
             <td class="py-3 px-2 text-center">
