@@ -40,6 +40,14 @@ const ADMIN_UID = 'uNdGTBsgatZX4uOPTZqKG9qLJVZ2';
 let player, solvePlayer, hostPlayer;
 let questions = [], currentQuiz = null, studentNameValue = "";
 let sessionID = "", liveActiveQIdx = -1;
+let liveQuestionClosed = false;
+let liveRevealedCorrectAnswerQIdx = -1;
+let liveRevealedCorrectAnswerText = '';
+let liveLastResult = null;
+let liveLastExplanation = '';
+let hostAnswerRevealQuestionIdx = -1;
+let hostClosedQuestionIdx = -1;
+let hostAnswerRevealInProgress = false;
 let liveWrongAnswerThreshold = 2;
 let hostReviewPlaybackActive = false;
 let hostReviewPausedAtEnd = false;
@@ -169,6 +177,36 @@ const isAnswerCorrect = (q, value) => {
 };
 
 window.isAnswerCorrect = isAnswerCorrect;
+
+const getCorrectAnswerText = (question) => {
+  if (!question) return '';
+  const type = String(question.type || 'single').toLowerCase();
+  const correct = question.correct ?? question.answer ?? question.correctIndex ?? question.correctIndices;
+  const options = Array.isArray(question.options) ? question.options : [];
+  const optionText = (value) => {
+    const index = typeof value === 'number'
+      ? value
+      : (typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN);
+    if (Number.isInteger(index) && index >= 0 && index < options.length) return String(options[index]);
+    return String(value ?? '');
+  };
+
+  if (type === 'boolean' || type === 'tf' || type === 'truefalse') {
+    const value = toBool(correct);
+    return value === null ? String(correct ?? '') : (value ? 'Вярно' : 'Невярно');
+  }
+  if (type === 'multiple' || type === 'ordering' || type === 'timeline') {
+    const values = Array.isArray(correct) ? correct : [correct];
+    return values.map(optionText).filter(Boolean).join(', ');
+  }
+  if (type === 'open') {
+    return (Array.isArray(correct) ? correct : [correct]).map(String).filter(Boolean).join(' / ');
+  }
+  if (type === 'numeric' || type === 'slider' || type === 'timeline-slider') {
+    return String(correct ?? '');
+  }
+  return optionText(correct);
+};
 
 // --- SAFE DOM HELPERS ---
 const safeSetText = (id, text) => {
