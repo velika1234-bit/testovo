@@ -169,23 +169,40 @@ service cloud.firestore {
       allow list: if false;
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly([
-          'activeQ', 'status', 'hostId', 'pin', 'timestamp', 'totalPoints'
+          'activeQ', 'status', 'hostId', 'pin', 'timestamp', 'totalPoints',
+          'answersClosedQ', 'answersClosedAt', 'revealedCorrectAnswerQIdx', 'correctAnswerText'
         ])
         && request.resource.data.keys().hasAll([
-          'activeQ', 'status', 'hostId', 'pin', 'timestamp', 'totalPoints'
+          'activeQ', 'status', 'hostId', 'pin', 'timestamp', 'totalPoints',
+          'answersClosedQ', 'answersClosedAt', 'revealedCorrectAnswerQIdx', 'correctAnswerText'
         ])
         && request.resource.data.hostId == request.auth.uid
         && request.resource.data.pin == sessionId
         && request.resource.data.activeQ == -1
         && request.resource.data.status == 'waiting'
-        && request.resource.data.totalPoints is number;
+        && request.resource.data.totalPoints is number
+        && request.resource.data.answersClosedQ == -1
+        && request.resource.data.answersClosedAt == null
+        && request.resource.data.revealedCorrectAnswerQIdx == -1
+        && request.resource.data.correctAnswerText == '';
       allow update: if isSessionHost(sessionId)
         && request.resource.data.hostId == resource.data.hostId
         && request.resource.data.pin == resource.data.pin
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'activeQ', 'qData', 'status', 'qStartedAt'
+          'activeQ', 'qData', 'status', 'qStartedAt',
+          'answersClosedQ', 'answersClosedAt', 'revealedCorrectAnswerQIdx', 'correctAnswerText'
         ])
         && request.resource.data.status in ['waiting', 'active', 'finished']
+        && (!request.resource.data.keys().hasAny(['answersClosedQ'])
+          || request.resource.data.answersClosedQ is int)
+        && (!request.resource.data.keys().hasAny(['answersClosedAt'])
+          || request.resource.data.answersClosedAt == null
+          || request.resource.data.answersClosedAt == request.time)
+        && (!request.resource.data.keys().hasAny(['revealedCorrectAnswerQIdx'])
+          || request.resource.data.revealedCorrectAnswerQIdx is int)
+        && (!request.resource.data.keys().hasAny(['correctAnswerText'])
+          || (request.resource.data.correctAnswerText is string
+            && request.resource.data.correctAnswerText.size() <= 2000))
         && (!request.resource.data.keys().hasAny(['qData'])
           || validPublicLiveQuestion(request.resource.data.qData));
       allow delete: if isSessionHost(sessionId);
