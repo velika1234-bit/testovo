@@ -21,11 +21,13 @@ service cloud.firestore {
       );
     }
 
-    // Teacher profile settings (admin can read/update all, user can manage own profile).
-    // Collection-group queries cannot use a bare documentId() value. Allow admins
-    // to list only teacher profiles, constrained by role in the client query.
-    match /artifacts/videoquiz-ultimate-live/users/{userId}/settings/{settingId} {
+    // Collection-group query for settings; clients query by role and keep only profile IDs.
+    match /{path=**}/settings/{settingId} {
       allow list: if isAdmin() && resource.data.role == 'teacher';
+    }
+
+    // Teacher profile settings (admin can read/update all, user can manage own profile).
+    match /artifacts/videoquiz-ultimate-live/users/{userId}/settings/{settingId} {
       allow read: if settingId == 'profile' && (isOwner(userId) || isAdmin());
       allow create: if settingId == 'profile' && (isOwner(userId) || isAdmin());
       allow update: if settingId == 'profile' && (isOwner(userId) || isAdmin());
