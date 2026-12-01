@@ -1,5 +1,5 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-import { getFirestore, collection, doc, setDoc, getDoc, onSnapshot, serverTimestamp, updateDoc, deleteDoc, addDoc, query, where, limit, getDocs, collectionGroup, documentId } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+import { getFirestore, collection, doc, setDoc, getDoc, onSnapshot, serverTimestamp, updateDoc, deleteDoc, addDoc, query, where, limit, getDocs, collectionGroup } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 import { getAuth, signInAnonymously, onAuthStateChanged, signOut, setPersistence, browserLocalPersistence, createUserWithEmailAndPassword, signInWithEmailAndPassword, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
 import { getFunctions } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-functions.js";
 // --- Импортиране на helper функции от utils.js ---
@@ -257,8 +257,7 @@ window.resolveTeacherUidFromCode = async (decoded) => {
     try {
         const normalizedQ = query(
             collectionGroup(db, 'settings'),
-            where(documentId(), '==', 'profile'),
-            where('role', '==', 'teacher'),
+                        where('role', '==', 'teacher'),
             where('emailNormalized', '==', ownerEmail)
         );
         const normalizedSnap = await getDocs(normalizedQ);
@@ -271,8 +270,7 @@ window.resolveTeacherUidFromCode = async (decoded) => {
         }
         const fallbackQ = query(
             collectionGroup(db, 'settings'),
-            where(documentId(), '==', 'profile'),
-            where('role', '==', 'teacher'),
+                        where('role', '==', 'teacher'),
             where('email', '==', ownerEmail)
         );
         const fallbackSnap = await getDocs(fallbackQ);
@@ -2807,8 +2805,7 @@ window.openAdminPanel = async function() {
     // so query the "settings" collection group and constrain the document ID.
     const teachersSnap = await getDocs(query(
       collectionGroup(db, 'settings'),
-      where(documentId(), '==', 'profile'),
-      where('role', '==', 'teacher')
+            where('role', '==', 'teacher')
     ));
     const teachers = teachersSnap.docs.map((d) => {
       const profile = d.data() || {};
