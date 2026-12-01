@@ -2007,6 +2007,11 @@ window.joinLiveSession = async () => {
 
         liveScore = 0;
         lastAnsweredIdx = -1;
+        liveQuestionClosed = false;
+        liveRevealedCorrectAnswerQIdx = -1;
+        liveRevealedCorrectAnswerText = '';
+        liveLastResult = null;
+        liveLastExplanation = '';
         document.getElementById('my-avatar-display').innerText = randomAvatar;
         window.tempLiveSelection = null;
 
@@ -2026,6 +2031,8 @@ window.joinLiveSession = async () => {
             liveScore = Number(participant.score) || 0;
             lastAnsweredIdx = Number.isInteger(participant.lastAnsweredIdx) ? participant.lastAnsweredIdx : -1;
             pendingLiveQuestionIdx = Number.isInteger(participant.pendingQuestionIdx) ? participant.pendingQuestionIdx : -1;
+            liveLastResult = typeof participant.lastResult === 'boolean' ? participant.lastResult : null;
+            liveLastExplanation = String(participant.lastExplanation || '');
             studentNameValue = participant.name || studentNameValue;
             window.showMessage("Върнахте се в сесията!", "info");
         } else {
@@ -2056,16 +2063,14 @@ window.joinLiveSession = async () => {
             if (Number.isInteger(participant.pendingQuestionIdx)) {
                 pendingLiveQuestionIdx = participant.pendingQuestionIdx;
             }
-            if (Number.isInteger(participant.lastAnsweredIdx) && participant.lastAnsweredIdx > lastAnsweredIdx) {
-                lastAnsweredIdx = participant.lastAnsweredIdx;
-                liveAnswerSubmitting = false;
-                if (lastAnsweredIdx === liveActiveQIdx && typeof participant.lastResult === 'boolean') {
-                    const baseMessage = participant.lastResult ? "ВЕРЕН ОТГОВОР! ✨" : "ГРЕШЕН ОТГОВОР... ❌";
-                    const explanation = escapeHTML(participant.lastExplanation || '');
-                    document.getElementById('waiting-status-text').innerHTML = explanation
-                        ? `<div class="space-y-2"><div>${baseMessage}</div><div class="text-xs text-amber-200 font-bold">💡 ${explanation}</div></div>`
-                        : baseMessage;
+            if (Number.isInteger(participant.lastAnsweredIdx)) {
+                if (participant.lastAnsweredIdx > lastAnsweredIdx) {
+                    lastAnsweredIdx = participant.lastAnsweredIdx;
+                    liveAnswerSubmitting = false;
                 }
+                liveLastResult = typeof participant.lastResult === 'boolean' ? participant.lastResult : null;
+                liveLastExplanation = String(participant.lastExplanation || '');
+                renderLiveResultFeedback();
             }
         }, (error) => {
             console.error('Participant result listener error:', error);
@@ -2084,29 +2089,45 @@ window.joinLiveSession = async () => {
                 finalScoreDisplay.dataset.totalPoints = String(maxPoints);
                 finalScoreDisplay.innerText = `${liveScore} / ${maxPoints}`;
             } else if (d.status === 'active' && d.activeQ !== -1) {
-                if (liveActiveQIdx !== d.activeQ) {
+                const questionChanged = liveActiveQIdx !== d.activeQ;
+                if (questionChanged) {
                     liveActiveQIdx = d.activeQ;
                     liveAnswerSubmitting = false;
                     window.currentLiveQ = d.qData;
                     window.currentLiveQStartedAtMs = (typeof d.qStartedAt?.toMillis === 'function')
                         ? d.qStartedAt.toMillis()
                         : (d.qStartedAt?.seconds ? d.qStartedAt.seconds * 1000 : Date.now());
+                }
 
-                    if (pendingLiveQuestionIdx === d.activeQ || lastAnsweredIdx === d.activeQ) {
-                        document.getElementById('client-question').classList.add('hidden');
-                        document.getElementById('client-waiting').classList.remove('hidden');
-                        document.getElementById('waiting-status-text').innerText = lastAnsweredIdx === d.activeQ
-                            ? "Отговорът е приет."
-                            : "Отговорът е изпратен. Изчаква проверка от учителя...";
-                        return;
+                liveQuestionClosed = d.answersClosedQ === d.activeQ;
+                liveRevealedCorrectAnswerQIdx = d.revealedCorrectAnswerQIdx === d.activeQ ? d.activeQ : -1;
+                liveRevealedCorrectAnswerText = liveRevealedCorrectAnswerQIdx === d.activeQ
+                    ? String(d.correctAnswerText || '')
+                    : '';
+
+                const alreadySubmitted = pendingLiveQuestionIdx === d.activeQ || lastAnsweredIdx === d.activeQ;
+                if (alreadySubmitted || liveQuestionClosed) {
+                    document.getElementById('client-question').classList.add('hidden');
+                    document.getElementById('client-waiting').classList.remove('hidden');
+                    if (lastAnsweredIdx === d.activeQ) {
+                        document.getElementById('waiting-status-text').innerText = 'Отговорът е приет.';
+                    } else if (pendingLiveQuestionIdx === d.activeQ) {
+                        document.getElementById('waiting-status-text').innerText = 'Отговорът е изпратен. Изчаква проверка...';
+                    } else {
+                        document.getElementById('waiting-status-text').innerText = 'Въпросът е приключен.';
                     }
+                    renderLiveResultFeedback();
+                    return;
+                }
 
+                if (questionChanged) {
                     document.getElementById('client-question').classList.remove('hidden');
                     document.getElementById('client-waiting').classList.add('hidden');
                     document.getElementById('live-q-text-client').innerText = d.qData.text;
                     window.renderLiveQuestionUI(d.qData);
                 }
             } else {
+                liveQuestionClosed = false;
                 document.getElementById('client-question').classList.add('hidden');
                 document.getElementById('client-waiting').classList.remove('hidden');
                 document.getElementById('waiting-status-text').innerText = "Изчакай въпрос...";
@@ -2347,7 +2368,7 @@ window.renderLiveQuestionUI = (q) => {
 };
 
 window.submitLiveFinal = async (answer) => {
-    if (!user || !currentParticipantRef || liveAnswerSubmitting || lastAnsweredIdx === liveActiveQIdx || liveActiveQIdx < 0) return;
+    if (!user || !currentParticipantRef || liveAnswerSubmitting || liveQuestionClosed || lastAnsweredIdx === liveActiveQIdx || liveActiveQIdx < 0) return;
     liveAnswerSubmitting = true;
     pendingLiveQuestionIdx = liveActiveQIdx;
 
