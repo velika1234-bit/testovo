@@ -325,6 +325,31 @@
                 </div>
                 <textarea id="m-text" placeholder="Задайте въпрос тук..." class="w-full p-6 bg-slate-50 rounded-2xl font-black border-2 outline-none text-sm resize-none" rows="3"></textarea>
                 <textarea id="m-explanation" placeholder="Обяснение след отговор (по желание)..." class="w-full p-4 bg-amber-50 rounded-2xl font-bold border-2 border-amber-100 outline-none text-xs resize-none" rows="2"></textarea>
+                <div class="p-4 bg-indigo-50 border border-indigo-100 rounded-2xl space-y-3">
+                    <label for="m-review-enabled" class="flex items-start gap-3 cursor-pointer text-xs font-black text-indigo-800">
+                        <input type="checkbox" id="m-review-enabled" onchange="window.toggleQuestionReviewFields()" class="w-5 h-5 accent-indigo-600 shrink-0">
+                        <span>При грешен отговор предложи преглед на откъс и повторен опит</span>
+                    </label>
+                    <div id="m-review-fields" class="hidden space-y-3 pl-8">
+                        <p class="text-[10px] font-bold text-indigo-700">Избери началото и края на откъса. Позицията на видеото може да се вземе с бутоните.</p>
+                        <div class="grid grid-cols-2 gap-3">
+                            <div class="space-y-1">
+                                <label for="m-review-start" class="text-[10px] font-black uppercase text-slate-500">От (секунди)</label>
+                                <div class="flex gap-2">
+                                    <input type="number" id="m-review-start" min="0" step="1" class="w-full min-w-0 p-3 bg-white border-2 rounded-xl font-black text-sm">
+                                    <button type="button" onclick="window.setQuestionReviewTime('m-review-start')" title="Задай от текущата позиция" class="px-3 bg-white border-2 rounded-xl font-black text-indigo-600">Сега</button>
+                                </div>
+                            </div>
+                            <div class="space-y-1">
+                                <label for="m-review-end" class="text-[10px] font-black uppercase text-slate-500">До (секунди)</label>
+                                <div class="flex gap-2">
+                                    <input type="number" id="m-review-end" min="0" step="1" class="w-full min-w-0 p-3 bg-white border-2 rounded-xl font-black text-sm">
+                                    <button type="button" onclick="window.setQuestionReviewTime('m-review-end')" title="Задай от текущата позиция" class="px-3 bg-white border-2 rounded-xl font-black text-indigo-600">Сега</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
                 <div id="m-opts-container" class="space-y-3"></div>
                 <button onclick="window.saveQuestion()" class="w-full bg-indigo-600 text-white py-6 rounded-2xl font-black shadow-2xl uppercase hover:bg-indigo-700 transition-all">Запази</button>
                 <button onclick="document.getElementById('modal-q').classList.add('hidden')" class="text-slate-400 font-black uppercase text-[10px] text-center">Отказ</button>
