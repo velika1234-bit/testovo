@@ -1953,7 +1953,7 @@ window.exportPDF = () => {
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>VideoQuiz - PDF</title>
 <style>
-  body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif; padding:18px; color:#111;}
+  body{font-family:Arial,"Noto Sans",sans-serif; padding:18px; color:#111;}
   h1{margin:0 0 6px; font-size:18px;}
   .meta{font-size:12px; color:#333; margin:2px 0;}
   .summary{margin:12px 0; padding:10px; border:1px solid #ddd; background:#fcfcfc; font-size:12px;}
