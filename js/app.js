@@ -1459,11 +1459,6 @@ function renderHostDashboard() {
 
     const maxCompactRows = 10;
     const visibleLeaderboard = hostLeaderboardExpanded ? leaderboard : leaderboard.slice(0, maxCompactRows);
-    const renderRiskSignalsLine = (participant) => {
-        if (!hostLeaderboardExpanded || participant.riskSignals.length === 0) return '';
-        return `<div class="mt-1 text-[10px] text-amber-600 font-bold">Рискови сигнали: ${participant.riskSignals.join(', ')}</div>`;
-    };
-
     const rowsHtml = visibleLeaderboard
         .map((p, idx) => `
         <tr class="border-b transition-all hover:bg-slate-50 animate-pop">
@@ -1472,10 +1467,7 @@ function renderHostDashboard() {
                     <span class="text-slate-300 w-5">${idx+1}.</span>
                     <span class="text-lg">${escapeHTML(p.avatar || '👤')}</span>
                     <span class="truncate">${escapeHTML(p.name || 'Участник')}</span>
-                    ${p.riskSignals.length > 0 ? `<span class="text-[9px] font-black uppercase bg-amber-100 text-amber-700 px-2 py-1 rounded-lg">⚠ Риск</span>` : ''}
                 </div>
-                <div class="mt-1 text-[10px] text-slate-400 font-bold">Отг.: ${p.givenAnswers}/${quizQuestions.length || 0} · Точност: ${p.accuracy}%${p.bestReactionMs !== null ? ` · ⚡ ${(p.bestReactionMs / 1000).toFixed(2)}s` : ''}</div>
-                ${renderRiskSignalsLine(p)}
             </td>
             <td class="py-3 px-3 text-right"><span class="bg-indigo-100 text-indigo-600 px-3 py-1 rounded-xl font-black text-xs sm:text-sm">${p.score} / ${totalMax || 0}</span></td>
             <td class="py-3 px-2 text-center">
