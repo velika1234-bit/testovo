@@ -146,10 +146,9 @@
                         <label class="text-[10px] font-bold text-slate-400 uppercase ml-2">Парола</label>
                         <input type="password" id="auth-password" class="w-full p-4 bg-slate-50 rounded-2xl border-2 font-bold outline-none text-sm">
                     </div>
-                    <div id="auth-teacher-code-container" class="hidden">
-                        <label class="text-[10px] font-bold text-slate-400 uppercase ml-2">Секретен Код (само за учители)</label>
-                        <input type="password" id="auth-teacher-code" placeholder="Код..." class="w-full p-4 bg-indigo-50 border-2 border-indigo-100 rounded-2xl font-black text-center outline-none text-sm">
-                    </div>
+                    <p id="auth-pending-note" class="hidden rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs font-bold text-amber-800">
+                        След регистрация заявката ви чака одобрение от администратор. До одобрението профилът няма учителски достъп.
+                    </p>
                 </div>
 
                 <button id="auth-submit-btn" onclick="window.handleAuthSubmit()" class="w-full py-5 bg-indigo-600 text-white rounded-2xl font-black uppercase shadow-xl hover:bg-indigo-700 transition-all text-sm">Влез</button>
