@@ -1199,6 +1199,7 @@ window.initHostPlayer = () => {
     });
     document.getElementById('host-setup-area').classList.add('hidden');
     document.getElementById('host-player-area').classList.remove('hidden');
+    document.getElementById('host-projector-btn')?.classList.remove('hidden');
 };
 
 window.deleteParticipant = async (id) => {
@@ -1323,6 +1324,69 @@ window.continueHostVideo = () => {
     updateHostReviewControls();
 };
 
+function renderHostProjectionLeaderboard(leaderboard, totalMax) {
+    const container = document.getElementById('host-projector-leaderboard');
+    const emptyState = document.getElementById('host-projector-empty');
+    const summary = document.getElementById('host-projector-summary');
+    if (!container || !emptyState || !summary) return;
+
+    summary.textContent = `${leaderboard.length} ученици · ${totalMax || 0} точки`;
+    if (leaderboard.length === 0) {
+        container.innerHTML = '';
+        emptyState.classList.remove('hidden');
+        emptyState.classList.add('flex');
+        return;
+    }
+
+    emptyState.classList.add('hidden');
+    emptyState.classList.remove('flex');
+    const splitAt = Math.ceil(leaderboard.length / 2);
+    const columns = [leaderboard.slice(0, splitAt), leaderboard.slice(splitAt)];
+    container.innerHTML = columns.map((participants) => `
+        <div class="space-y-3">
+            ${participants.map((participant) => {
+                const rank = leaderboard.indexOf(participant) + 1;
+                return `
+                    <div class="flex min-h-[76px] items-center gap-4 rounded-2xl border border-white/10 bg-white/[0.06] px-4 py-3 sm:min-h-[88px] sm:px-6">
+                        <span class="w-10 shrink-0 text-center text-2xl font-black text-indigo-300 sm:w-12 sm:text-3xl">${rank}.</span>
+                        <span class="text-3xl sm:text-4xl">${escapeHTML(participant.avatar || '👤')}</span>
+                        <span class="min-w-0 flex-1 truncate text-lg font-black sm:text-2xl">${escapeHTML(participant.name || 'Участник')}</span>
+                        <span class="shrink-0 rounded-xl bg-indigo-400/15 px-3 py-2 text-lg font-black text-indigo-200 sm:px-4 sm:text-2xl">${Number(participant.score) || 0}<span class="text-slate-400">/${totalMax || 0}</span></span>
+                    </div>`;
+            }).join('')}
+        </div>`).join('');
+}
+
+window.toggleHostProjectionMode = async () => {
+    const view = document.getElementById('host-projector-view');
+    if (!view) return;
+    view.classList.remove('hidden');
+    try {
+        if (view.requestFullscreen && !document.fullscreenElement) {
+            await view.requestFullscreen();
+        }
+    } catch (error) {
+        console.warn('Fullscreen unavailable; keeping projector view visible.', error);
+    }
+};
+
+window.exitHostProjectionMode = async () => {
+    const view = document.getElementById('host-projector-view');
+    if (document.fullscreenElement === view && document.exitFullscreen) {
+        try {
+            await document.exitFullscreen();
+        } catch (error) {
+            console.warn('Could not exit fullscreen.', error);
+        }
+    }
+    view?.classList.add('hidden');
+};
+
+document.addEventListener('fullscreenchange', () => {
+    const view = document.getElementById('host-projector-view');
+    if (view && document.fullscreenElement !== view) view.classList.add('hidden');
+});
+
 function renderHostDashboard() {
     updateHostReviewControls();
     const participantsCount = lastFetchedParticipants.length;
@@ -1397,6 +1461,8 @@ function renderHostDashboard() {
         if (scorePct < RISK_THRESHOLDS.minScorePct) riskSignals.push('нисък резултат');
         return { ...p, givenAnswers, correctAnswers, accuracy, bestReactionMs, riskSignals };
     }).sort((a, b) => (b.score - a.score) || (b.accuracy - a.accuracy));
+
+    renderHostProjectionLeaderboard(leaderboard, totalMax);
 
     const maxCompactRows = 10;
     const visibleLeaderboard = hostLeaderboardExpanded ? leaderboard : leaderboard.slice(0, maxCompactRows);
