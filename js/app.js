@@ -1051,6 +1051,9 @@ window.openLiveHost = async () => {
     hostReviewPlaybackActive = false;
     hostReviewPausedAtEnd = false;
     hostReviewEnd = 0;
+    hostAnswerRevealQuestionIdx = -1;
+    hostClosedQuestionIdx = -1;
+    hostAnswerRevealInProgress = false;
     const reviewThresholdInput = document.getElementById('host-review-threshold');
     if (reviewThresholdInput) reviewThresholdInput.value = String(liveWrongAnswerThreshold);
     window.switchScreen('live-host');
@@ -1062,7 +1065,7 @@ window.openLiveHost = async () => {
     try {
         await setDoc(getSessionRefById(sessionDocId), {
             activeQ: -1, status: 'waiting', hostId: user.uid, pin: sessionID, timestamp: serverTimestamp(),
-            totalPoints: totalPoints
+            totalPoints: totalPoints, answersClosedQ: -1, revealedCorrectAnswerQIdx: -1, correctAnswerText: ''
         });
     } catch(e) {
         console.error(e);
@@ -1076,6 +1079,45 @@ window.openLiveHost = async () => {
         renderHostDashboard();
     };
 
+    const maybeReleaseCorrectAnswer = async (questionIndex, force = false) => {
+        const question = currentQuiz?.q?.[questionIndex];
+        if (question?.showCorrectAnswerAfterWrong !== true
+            || questionIndex < 0
+            || hostClosedQuestionIdx === questionIndex
+            || hostAnswerRevealInProgress) return;
+
+        const answerStates = sessionParticipants.map((participant) => {
+            const answers = participant.answers || {};
+            return answers[questionIndex] ?? answers[String(questionIndex)];
+        });
+        const answeredCount = answerStates.filter((answer) => typeof answer === 'boolean').length;
+        const allSubmitted = sessionParticipants.length > 0 && answeredCount === sessionParticipants.length;
+        if (!force && !allSubmitted) return;
+
+        hostAnswerRevealInProgress = true;
+        const anyWrong = answerStates.some((answer) => answer === false);
+        const shouldReveal = force || anyWrong;
+        try {
+            await updateDoc(getSessionRefById(sessionDocId), {
+                answersClosedQ: questionIndex,
+                revealedCorrectAnswerQIdx: shouldReveal ? questionIndex : -1,
+                correctAnswerText: shouldReveal ? getCorrectAnswerText(question) : ''
+            });
+            hostClosedQuestionIdx = questionIndex;
+            hostAnswerRevealQuestionIdx = shouldReveal ? questionIndex : -1;
+            renderHostDashboard();
+        } catch (error) {
+            console.error('Could not release the correct answer:', error);
+            window.showMessage('Не успях да приключа въпроса.', 'error');
+        } finally {
+            hostAnswerRevealInProgress = false;
+        }
+    };
+
+    window.closeLiveQuestionAndRevealAnswer = () => {
+        maybeReleaseCorrectAnswer(liveActiveQIdx, true);
+    };
+
     const unsubSession = onSnapshot(getParticipantsCollection(sessionDocId), (snap) => {
         sessionParticipants = snap.docs.map((participantDoc) => ({
             ...participantDoc.data(),
@@ -1084,6 +1126,7 @@ window.openLiveHost = async () => {
         snap.docs.forEach((participantDoc) => {
             processPendingLiveAnswer(participantDoc.ref, participantDoc.data());
         });
+        maybeReleaseCorrectAnswer(liveActiveQIdx);
         renderParticipants();
     }, (error) => {
         console.error('Session participants snapshot error:', error);
@@ -1128,8 +1171,11 @@ window.initHostPlayer = () => {
                         if (qIdx !== -1 && qIdx !== liveActiveQIdx) {
                             liveActiveQIdx = qIdx;
                             hostPlayer.pauseVideo();
+                            hostClosedQuestionIdx = -1;
+                            hostAnswerRevealQuestionIdx = -1;
                             await updateDoc(getSessionRefById(sessionDocId), {
-                                activeQ: qIdx, qData: getPublicLiveQuestion(currentQuiz.q[qIdx]), status: 'active', qStartedAt: serverTimestamp()
+                                activeQ: qIdx, qData: getPublicLiveQuestion(currentQuiz.q[qIdx]), status: 'active', qStartedAt: serverTimestamp(),
+                                answersClosedQ: -1, revealedCorrectAnswerQIdx: -1, correctAnswerText: ''
                             });
                             renderHostDashboard();
                         }
@@ -1159,6 +1205,8 @@ const updateHostReviewControls = () => {
     const statusEl = document.getElementById('host-review-status');
     const reviewButton = document.getElementById('host-review-clip-btn');
     const continueButton = document.getElementById('host-review-continue-btn');
+    const answerStatusEl = document.getElementById('host-answer-reveal-status');
+    const closeQuestionButton = document.getElementById('host-answer-reveal-btn');
     if (!statusEl || !reviewButton || !continueButton) return;
 
     const question = currentQuiz?.q?.[liveActiveQIdx];
@@ -1200,6 +1248,36 @@ const updateHostReviewControls = () => {
 
     reviewButton.classList.toggle('hidden', !hasReviewClip || wrongCount < liveWrongAnswerThreshold || hostReviewPausedAtEnd || hostReviewPlaybackActive);
     continueButton.classList.toggle('hidden', !hostReviewPausedAtEnd);
+
+    if (answerStatusEl && closeQuestionButton) {
+        const answerQuestion = currentQuiz?.q?.[liveActiveQIdx];
+        const revealEnabled = answerQuestion?.showCorrectAnswerAfterWrong === true;
+        const answerStates = liveActiveQIdx >= 0
+            ? lastFetchedParticipants.map((participant) => {
+                const answers = participant.answers || {};
+                return answers[liveActiveQIdx] ?? answers[String(liveActiveQIdx)];
+            })
+            : [];
+        const answeredCount = answerStates.filter((answer) => typeof answer === 'boolean').length;
+        const participantTotal = lastFetchedParticipants.length;
+        const allSubmitted = participantTotal > 0 && answeredCount === participantTotal;
+        const closed = hostClosedQuestionIdx === liveActiveQIdx;
+
+        answerStatusEl.classList.toggle('hidden', !revealEnabled);
+        if (!revealEnabled) {
+            answerStatusEl.innerText = '';
+        } else if (closed && hostAnswerRevealQuestionIdx === liveActiveQIdx) {
+            answerStatusEl.innerText = 'Верният отговор е показан на учениците с грешен отговор.';
+        } else if (closed) {
+            answerStatusEl.innerText = 'Въпросът е приключен. Няма грешни отговори за разкриване.';
+        } else if (allSubmitted) {
+            answerStatusEl.innerText = 'Всички отговориха. Обработвам резултатите...';
+        } else {
+            answerStatusEl.innerText = `Предадени отговори: ${answeredCount}/${participantTotal}. Верният отговор ще се покаже след всички.`;
+        }
+        closeQuestionButton.classList.toggle('hidden',
+            !revealEnabled || participantTotal === 0 || allSubmitted || closed);
+    }
 };
 
 window.updateHostReviewThreshold = () => {
