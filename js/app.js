@@ -1496,7 +1496,6 @@ function renderHostDashboard() {
         : '';
 
     document.getElementById('host-results-body').innerHTML = rowsHtml + toggleRow;
-    renderHostLiveVisualizations(leaderboard, quizQuestions);
     if (window.lucide) lucide.createIcons();
 }
 
@@ -2005,6 +2004,21 @@ window.exportPDF = () => {
     String(r.firstCorrectSeconds ?? "—")
   ]));
 
+  const studentAnalyticsHead = ['Ученик','№','Въпрос','Резултат'];
+  const studentAnalyticsBody = lastFetchedParticipants.flatMap((participant) => (
+    (currentQuiz?.q || []).map((question, qIdx) => {
+      const answers = participant.answers || {};
+      const answer = answers[qIdx] ?? answers[String(qIdx)];
+      const result = answer === true ? 'Верен' : (answer === false ? 'Грешен' : 'Без отговор');
+      return [
+        participant.name || 'Участник',
+        String(qIdx + 1),
+        question?.text || '',
+        result
+      ];
+    })
+  ));
+
   const html = `<!doctype html>
 <html lang="bg">
 <head>
@@ -2045,8 +2059,11 @@ window.exportPDF = () => {
   <div class="section-title">Резултати</div>
   ${makeTable(head, body)}
 
-  <div class="section-title">Анализ по въпроси</div>
+  <div class="section-title">Анализ по въпроси — клас</div>
   ${makeTable(analyticsHead, analyticsBody)}
+
+  <div class="section-title">Анализ по въпроси — ученици</div>
+  ${makeTable(studentAnalyticsHead, studentAnalyticsBody)}
 
   <script>
     const printWhenReady = () => {
