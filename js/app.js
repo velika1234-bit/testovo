@@ -2693,18 +2693,26 @@ window.submitSoloFinal = (isCorrect) => {
     const explanationText = question?.explanation ? String(question.explanation).trim() : '';
     if (isCorrect) scoreCount += (question?.points || 1);
 
-    if (!isCorrect && question?.reviewEnabled) {
+    if (!isCorrect && (question?.reviewEnabled || question?.showCorrectAnswerAfterWrong)) {
         stopSpeechReader();
         const questionEl = document.getElementById('ind-overlay-q-text');
-        if (questionEl) questionEl.innerText = "❌ Отговорът е окончателен. Прегледай откъса, за да видиш верния отговор.";
+        if (questionEl) questionEl.innerText = "❌ Отговорът е окончателен.";
         const optionsEl = document.getElementById('ind-overlay-options');
         if (optionsEl) {
             const explanationHtml = explanationText
                 ? `<div class="p-4 bg-amber-100/10 border border-amber-200/20 rounded-xl text-sm text-amber-100">💡 ${escapeHTML(explanationText)}</div>`
                 : '';
+            const correctAnswerText = question?.showCorrectAnswerAfterWrong ? getCorrectAnswerText(question) : '';
+            const correctAnswerHtml = correctAnswerText
+                ? `<div class="p-4 bg-emerald-100/10 border border-emerald-200/20 rounded-xl text-sm text-emerald-100"><strong>Верният отговор:</strong> ${escapeHTML(correctAnswerText)}</div>`
+                : '';
+            const reviewButtonHtml = question?.reviewEnabled
+                ? `<button onclick="window.startSoloReview()" class="w-full py-4 bg-amber-500 text-white rounded-2xl font-black uppercase text-xs">Прегледай откъса (${formatTime(question.reviewStart)}–${formatTime(question.reviewEnd)})</button>`
+                : '';
             optionsEl.innerHTML = `
                 ${explanationHtml}
-                <button onclick="window.startSoloReview()" class="w-full py-4 bg-amber-500 text-white rounded-2xl font-black uppercase text-xs">Прегледай откъса (${formatTime(question.reviewStart)}–${formatTime(question.reviewEnd)})</button>
+                ${correctAnswerHtml}
+                ${reviewButtonHtml}
                 <button onclick="window.continueSoloAfterReview()" class="w-full py-4 bg-white/10 border border-white/20 text-white rounded-2xl font-black uppercase text-xs">Продължи урока</button>
             `;
         }
@@ -2898,6 +2906,7 @@ window.openQuestionModal = () => {
     if (explanationInput) explanationInput.value = '';
     const currentTime = Math.floor(player.getCurrentTime());
     document.getElementById('m-review-enabled').checked = false;
+    document.getElementById('m-show-correct-answer-after-wrong').checked = false;
     document.getElementById('m-review-start').value = Math.max(0, currentTime - 15);
     document.getElementById('m-review-end').value = currentTime;
     window.toggleQuestionReviewFields();
@@ -2996,6 +3005,9 @@ window.saveQuestion = () => {
     let qData = { time: timeVal, text, type, points: parseInt(document.getElementById('m-points').value) || 1 };
     const explanation = document.getElementById('m-explanation')?.value.trim();
     if (explanation) qData.explanation = explanation;
+    if (document.getElementById('m-show-correct-answer-after-wrong')?.checked) {
+        qData.showCorrectAnswerAfterWrong = true;
+    }
 
     if (document.getElementById('m-review-enabled')?.checked) {
         const reviewStart = Number(document.getElementById('m-review-start')?.value);
@@ -3072,6 +3084,7 @@ window.editQuestionContent = (index) => {
     document.getElementById('m-points').value = q.points || 1;
     const explanationInput = document.getElementById('m-explanation');
     if (explanationInput) explanationInput.value = q.explanation || '';
+    document.getElementById('m-show-correct-answer-after-wrong').checked = q.showCorrectAnswerAfterWrong === true;
     document.getElementById('m-review-enabled').checked = q.reviewEnabled === true;
     document.getElementById('m-review-start').value = q.reviewStart ?? Math.max(0, Math.floor(q.time) - 15);
     document.getElementById('m-review-end').value = q.reviewEnd ?? Math.floor(q.time);
