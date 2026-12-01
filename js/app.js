@@ -60,7 +60,6 @@ let isYTReady = false;
 let authMode = 'login';
 let soloGameFinished = false;
 let soloReviewActive = false;
-const soloReviewUsed = new Set();
 let currentQuizOwnerId = null;
 let currentParticipantRef = null;
 let liveAnswerSubmitting = false;
@@ -2292,7 +2291,6 @@ window.startIndividual = async () => {
     window.switchScreen('solve');
     scoreCount = 0; currentQIndex = -1; soloGameFinished = false;
     soloReviewActive = false;
-    soloReviewUsed.clear();
     window.initSolvePlayer();
 };
 
@@ -2320,8 +2318,6 @@ window.initSolvePlayer = () => {
                         const reviewEnd = Number(currentQuiz?.q?.[currentQIndex]?.reviewEnd);
                         if (Number.isFinite(reviewEnd) && cur >= reviewEnd) {
                             soloReviewActive = false;
-                            solvePlayer.pauseVideo();
-                            window.triggerSoloQuestion(currentQuiz.q[currentQIndex]);
                         }
                         return;
                     }
@@ -2523,7 +2519,6 @@ window.startSoloReview = () => {
     if (!question?.reviewEnabled || !Number.isFinite(reviewStart) || !Number.isFinite(reviewEnd) || reviewEnd <= reviewStart) {
         return window.showMessage("Откъсът за преглед не е зададен правилно.", "error");
     }
-    soloReviewUsed.add(currentQIndex);
     soloReviewActive = true;
     stopSpeechReader();
     document.getElementById('ind-overlay').classList.add('hidden');
@@ -2533,7 +2528,6 @@ window.startSoloReview = () => {
 };
 
 window.continueSoloAfterReview = () => {
-    soloReviewUsed.add(currentQIndex);
     soloReviewActive = false;
     stopSpeechReader();
     document.getElementById('ind-overlay').classList.add('hidden');
@@ -2546,15 +2540,19 @@ window.submitSoloFinal = (isCorrect) => {
     const explanationText = question?.explanation ? String(question.explanation).trim() : '';
     if (isCorrect) scoreCount += (question?.points || 1);
 
-    if (!isCorrect && question?.reviewEnabled && !soloReviewUsed.has(currentQIndex)) {
+    if (!isCorrect && question?.reviewEnabled) {
         stopSpeechReader();
         const questionEl = document.getElementById('ind-overlay-q-text');
-        if (questionEl) questionEl.innerText = "❌ Отговорът не е верен. Прегледай откъса и опитай отново.";
+        if (questionEl) questionEl.innerText = "❌ Отговорът е окончателен. Прегледай откъса, за да видиш верния отговор.";
         const optionsEl = document.getElementById('ind-overlay-options');
         if (optionsEl) {
+            const explanationHtml = explanationText
+                ? `<div class="p-4 bg-amber-100/10 border border-amber-200/20 rounded-xl text-sm text-amber-100">💡 ${escapeHTML(explanationText)}</div>`
+                : '';
             optionsEl.innerHTML = `
+                ${explanationHtml}
                 <button onclick="window.startSoloReview()" class="w-full py-4 bg-amber-500 text-white rounded-2xl font-black uppercase text-xs">Прегледай откъса (${formatTime(question.reviewStart)}–${formatTime(question.reviewEnd)})</button>
-                <button onclick="window.continueSoloAfterReview()" class="w-full py-4 bg-white/10 border border-white/20 text-white rounded-2xl font-black uppercase text-xs">Продължи без повторен опит</button>
+                <button onclick="window.continueSoloAfterReview()" class="w-full py-4 bg-white/10 border border-white/20 text-white rounded-2xl font-black uppercase text-xs">Продължи урока</button>
             `;
         }
         return;
