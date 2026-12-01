@@ -13,6 +13,18 @@ service cloud.firestore {
       return /databases/$(database)/documents/artifacts/videoquiz-ultimate-live/users/$(userId)/settings/profile;
     }
 
+    function legacyProfileDoc(userId) {
+      return /databases/$(database)/documents/artifacts/videoquiz-ultimate/users/$(userId)/settings/profile;
+    }
+
+    function isApprovedTeacher(userId) {
+      let currentProfile = profileDoc(userId);
+      return isOwner(userId)
+        && (exists(currentProfile)
+          ? get(currentProfile).data.role == 'teacher'
+          : get(legacyProfileDoc(userId)).data.role == 'teacher');
+    }
+
     function isAdmin() {
       // Keep bootstrap UID fallback + accessLevel check together during merges.
       return signedIn() && (
@@ -35,6 +47,90 @@ service cloud.firestore {
         && request.resource.data.emailNormalized is string;
     }
 
+    function sessionDoc(sessionId) {
+      return /databases/$(database)/documents/artifacts/videoquiz-ultimate-live/public/data/sessions/$(sessionId);
+    }
+
+    function isSessionHost(sessionId) {
+      return signedIn() && get(sessionDoc(sessionId)).data.hostId == request.auth.uid;
+    }
+
+    function validPublicLiveQuestion(question) {
+      return question is map
+        && question.keys().hasOnly([
+          'time', 'text', 'type', 'points', 'options', 'min', 'max', 'step', 'tolerance'
+        ])
+        && question.text is string
+        && question.text.size() <= 1000
+        && question.type is string
+        && question.points is number
+        && (!question.keys().hasAny(['options'])
+          || (question.options is list && question.options.size() <= 100))
+        && (!question.keys().hasAny(['min']) || question.min is number)
+        && (!question.keys().hasAny(['max']) || question.max is number)
+        && (!question.keys().hasAny(['step']) || question.step is number)
+        && (!question.keys().hasAny(['tolerance']) || question.tolerance is number);
+    }
+
+    function validLiveAnswer(answer) {
+      return (answer is string && answer.size() <= 2000)
+        || answer is number
+        || answer is bool
+        || (answer is list && answer.size() <= 100);
+    }
+
+    function validParticipantCreate(sessionId, participantId) {
+      let session = get(sessionDoc(sessionId)).data;
+      return isOwner(participantId)
+        && session.status in ['waiting', 'active']
+        && (!session.keys().hasAny(['qData']) || validPublicLiveQuestion(session.qData))
+        && request.resource.data.keys().hasOnly([
+          'name', 'sessionId', 'avatar', 'score', 'finished', 'lastAnsweredIdx',
+          'answers', 'pendingQuestionIdx', 'pendingAnswer', 'pendingAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'name', 'sessionId', 'avatar', 'score', 'finished', 'lastAnsweredIdx',
+          'answers', 'pendingQuestionIdx', 'pendingAnswer', 'pendingAt'
+        ])
+        && request.resource.data.sessionId == sessionId
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 80
+        && request.resource.data.avatar is string
+        && request.resource.data.score == 0
+        && request.resource.data.finished == false
+        && request.resource.data.lastAnsweredIdx == -1
+        && request.resource.data.answers is map
+        && request.resource.data.answers.size() == 0
+        && request.resource.data.pendingQuestionIdx == -1
+        && request.resource.data.pendingAnswer == null
+        && request.resource.data.pendingAt == null;
+    }
+
+    function validParticipantAnswerSubmit(sessionId, participantId) {
+      let session = get(sessionDoc(sessionId)).data;
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return isOwner(participantId)
+        && session.status == 'active'
+        && session.keys().hasAny(['qData'])
+        && validPublicLiveQuestion(session.qData)
+        && request.resource.data.pendingQuestionIdx is int
+        && request.resource.data.pendingQuestionIdx == session.activeQ
+        && request.resource.data.pendingQuestionIdx > resource.data.lastAnsweredIdx
+        && resource.data.pendingQuestionIdx == -1
+        && request.resource.data.pendingAt == request.time
+        && validLiveAnswer(request.resource.data.pendingAnswer)
+        && changed.hasOnly(['pendingAnswer', 'pendingQuestionIdx', 'pendingAt']);
+    }
+
+    function validHostParticipantUpdate() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return changed.hasOnly([
+        'score', 'lastAnsweredIdx', 'lastResult', 'answers', 'reactionMs',
+        'pendingQuestionIdx', 'pendingAnswer', 'pendingAt', 'lastExplanation'
+      ]);
+    }
+
     // Admin-only collection-group query used to list teachers and pending requests.
     match /{path=**}/settings/{settingId} {
       allow list: if isAdmin() && resource.data.role in ['teacher', 'pending'];
@@ -50,26 +146,59 @@ service cloud.firestore {
 
     // Teacher-owned private collections
     match /artifacts/videoquiz-ultimate-live/users/{userId}/{subCollection}/{docId} {
-      allow read, write: if subCollection != 'settings' && (isOwner(userId) || isAdmin());
+      allow read, write: if subCollection != 'settings' && (isAdmin() || isApprovedTeacher(userId));
     }
 
-    // Legacy teacher app scope support
+    // Legacy profile compatibility; owners may not promote themselves.
+    match /artifacts/videoquiz-ultimate/users/{userId}/settings/profile {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isAdmin() || isPendingTeacherRequest(userId);
+      allow update, delete: if isAdmin();
+    }
+
+    // Legacy teacher app scope support, limited to approved teachers.
     match /artifacts/videoquiz-ultimate/users/{userId}/{subCollection}/{docId} {
-      allow read, write: if isOwner(userId) || isAdmin();
+      allow read, write: if subCollection != 'settings' && (isAdmin() || isApprovedTeacher(userId));
     }
 
-    // Public session state for live gameplay (kept permissive for clients to join/respond)
+    // Session metadata/questions are readable for joining, but only the host controls the session.
     match /artifacts/videoquiz-ultimate-live/public/data/sessions/{sessionId} {
-      allow read, write: if true;
+      allow get: if !exists(sessionDoc(sessionId))
+        || !get(sessionDoc(sessionId)).data.keys().hasAny(['qData'])
+        || validPublicLiveQuestion(get(sessionDoc(sessionId)).data.qData);
+      allow list: if false;
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly([
+          'activeQ', 'status', 'hostId', 'pin', 'timestamp', 'totalPoints'
+        ])
+        && request.resource.data.keys().hasAll([
+          'activeQ', 'status', 'hostId', 'pin', 'timestamp', 'totalPoints'
+        ])
+        && request.resource.data.hostId == request.auth.uid
+        && request.resource.data.pin == sessionId
+        && request.resource.data.activeQ == -1
+        && request.resource.data.status == 'waiting'
+        && request.resource.data.totalPoints is number;
+      allow update: if isSessionHost(sessionId)
+        && request.resource.data.hostId == resource.data.hostId
+        && request.resource.data.pin == resource.data.pin
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'activeQ', 'qData', 'status', 'qStartedAt'
+        ])
+        && request.resource.data.status in ['waiting', 'active', 'finished']
+        && (!request.resource.data.keys().hasAny(['qData'])
+          || validPublicLiveQuestion(request.resource.data.qData));
+      allow delete: if isSessionHost(sessionId);
     }
 
+    // Participants can read only their own record. The host can list and grade all participants.
     match /artifacts/videoquiz-ultimate-live/public/data/sessions/{sessionId}/participants/{participantId} {
-      allow read, write: if true;
-    }
-
-    // Legacy participants collection support
-    match /artifacts/videoquiz-ultimate-live/public/data/participants/{participantId} {
-      allow read, write: if true;
+      allow get: if isSessionHost(sessionId) || isOwner(participantId);
+      allow list: if isSessionHost(sessionId);
+      allow create: if validParticipantCreate(sessionId, participantId);
+      allow update: if (isSessionHost(sessionId) && validHostParticipantUpdate())
+        || validParticipantAnswerSubmit(sessionId, participantId);
+      allow delete: if isSessionHost(sessionId);
     }
   }
 }
