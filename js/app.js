@@ -55,6 +55,8 @@ let myQuizzes = [];
 let isYTReady = false;
 let authMode = 'login';
 let soloGameFinished = false;
+let soloReviewActive = false;
+const soloReviewUsed = new Set();
 let currentQuizOwnerId = null;
 let currentParticipantRef = null;
 let liveAnswerSubmitting = false;
@@ -2176,6 +2178,8 @@ window.startIndividual = async () => {
 
     window.switchScreen('solve');
     scoreCount = 0; currentQIndex = -1; soloGameFinished = false;
+    soloReviewActive = false;
+    soloReviewUsed.clear();
     window.initSolvePlayer();
 };
 
@@ -2198,6 +2202,16 @@ window.initSolvePlayer = () => {
                     if (!solvePlayer?.getCurrentTime) return;
                     const cur = Math.floor(solvePlayer.getCurrentTime());
                     const duration = solvePlayer.getDuration();
+
+                    if (soloReviewActive) {
+                        const reviewEnd = Number(currentQuiz?.q?.[currentQIndex]?.reviewEnd);
+                        if (Number.isFinite(reviewEnd) && cur >= reviewEnd) {
+                            soloReviewActive = false;
+                            solvePlayer.pauseVideo();
+                            window.triggerSoloQuestion(currentQuiz.q[currentQIndex]);
+                        }
+                        return;
+                    }
 
                     const qIdx = currentQuiz.q.findIndex((q, i) => cur >= q.time && i > currentQIndex);
                     if (qIdx !== -1) {
@@ -2387,9 +2401,50 @@ const _normArrNums = (arr) => (Array.isArray(arr) ? arr : []).map(x => _toNum(x)
 window.submitSoloFinal(isCorrect);
 };
 
+window.startSoloReview = () => {
+    const question = currentQuiz?.q?.[currentQIndex];
+    const reviewStart = Number(question?.reviewStart);
+    const reviewEnd = Number(question?.reviewEnd);
+    if (!question?.reviewEnabled || !Number.isFinite(reviewStart) || !Number.isFinite(reviewEnd) || reviewEnd <= reviewStart) {
+        return window.showMessage("Откъсът за преглед не е зададен правилно.", "error");
+    }
+    soloReviewUsed.add(currentQIndex);
+    soloReviewActive = true;
+    stopSpeechReader();
+    document.getElementById('ind-overlay').classList.add('hidden');
+    document.getElementById('ind-overlay').classList.remove('flex');
+    solvePlayer?.seekTo(reviewStart, true);
+    setTimeout(() => { solvePlayer?.playVideo(); }, 250);
+};
+
+window.continueSoloAfterReview = () => {
+    soloReviewUsed.add(currentQIndex);
+    soloReviewActive = false;
+    stopSpeechReader();
+    document.getElementById('ind-overlay').classList.add('hidden');
+    document.getElementById('ind-overlay').classList.remove('flex');
+    setTimeout(() => { solvePlayer?.playVideo(); }, 250);
+};
+
 window.submitSoloFinal = (isCorrect) => {
-    const explanationText = currentQuiz?.q?.[currentQIndex]?.explanation ? String(currentQuiz.q[currentQIndex].explanation).trim() : '';
-    if (isCorrect) scoreCount += (currentQuiz.q[currentQIndex].points || 1);
+    const question = currentQuiz?.q?.[currentQIndex];
+    const explanationText = question?.explanation ? String(question.explanation).trim() : '';
+    if (isCorrect) scoreCount += (question?.points || 1);
+
+    if (!isCorrect && question?.reviewEnabled && !soloReviewUsed.has(currentQIndex)) {
+        stopSpeechReader();
+        const questionEl = document.getElementById('ind-overlay-q-text');
+        if (questionEl) questionEl.innerText = "❌ Отговорът не е верен. Прегледай откъса и опитай отново.";
+        const optionsEl = document.getElementById('ind-overlay-options');
+        if (optionsEl) {
+            optionsEl.innerHTML = `
+                <button onclick="window.startSoloReview()" class="w-full py-4 bg-amber-500 text-white rounded-2xl font-black uppercase text-xs">Прегледай откъса (${formatTime(question.reviewStart)}–${formatTime(question.reviewEnd)})</button>
+                <button onclick="window.continueSoloAfterReview()" class="w-full py-4 bg-white/10 border border-white/20 text-white rounded-2xl font-black uppercase text-xs">Продължи без повторен опит</button>
+            `;
+        }
+        return;
+    }
+
     if (explanationText) {
         const label = isCorrect ? "✅ Вярно." : "❌ Невярно.";
         window.showMessage(`${label} 💡 ${explanationText}`, isCorrect ? 'info' : 'error');
@@ -2574,10 +2629,28 @@ window.openQuestionModal = () => {
     document.getElementById('m-text').value = '';
     const explanationInput = document.getElementById('m-explanation');
     if (explanationInput) explanationInput.value = '';
+    const currentTime = Math.floor(player.getCurrentTime());
+    document.getElementById('m-review-enabled').checked = false;
+    document.getElementById('m-review-start').value = Math.max(0, currentTime - 15);
+    document.getElementById('m-review-end').value = currentTime;
+    window.toggleQuestionReviewFields();
     document.getElementById('modal-q').classList.remove('hidden');
     document.getElementById('modal-q').classList.add('flex');
-    document.getElementById('m-time').innerText = formatTime(player.getCurrentTime());
+    document.getElementById('m-time').innerText = formatTime(currentTime);
     window.updateModalFields();
+};
+
+window.toggleQuestionReviewFields = () => {
+    const enabled = !!document.getElementById('m-review-enabled')?.checked;
+    document.getElementById('m-review-fields')?.classList.toggle('hidden', !enabled);
+};
+
+window.setQuestionReviewTime = (inputId) => {
+    if (!player || typeof player.getCurrentTime !== 'function') {
+        return window.showMessage("Заредете видео!", "error");
+    }
+    const input = document.getElementById(inputId);
+    if (input) input.value = Math.floor(player.getCurrentTime());
 };
 
 window.addQuestionOptionRow = (value = '', checked = false) => {
@@ -2657,6 +2730,21 @@ window.saveQuestion = () => {
     const explanation = document.getElementById('m-explanation')?.value.trim();
     if (explanation) qData.explanation = explanation;
 
+    if (document.getElementById('m-review-enabled')?.checked) {
+        const reviewStart = Number(document.getElementById('m-review-start')?.value);
+        const reviewEnd = Number(document.getElementById('m-review-end')?.value);
+        const duration = Number(player?.getDuration?.());
+        if (!Number.isFinite(reviewStart) || !Number.isFinite(reviewEnd) || reviewStart < 0 || reviewEnd <= reviewStart) {
+            return window.showMessage("Задайте валиден откъс: крайното време трябва да е след началното.", "error");
+        }
+        if (Number.isFinite(duration) && duration > 0 && reviewEnd > duration) {
+            return window.showMessage("Крайното време на откъса е след края на видеото.", "error");
+        }
+        qData.reviewEnabled = true;
+        qData.reviewStart = reviewStart;
+        qData.reviewEnd = reviewEnd;
+    }
+
     if (type === 'single' || type === 'multiple' || type === 'ordering' || type === 'timeline') {
         const rows = Array.from(document.querySelectorAll('#m-opts-list .option-row'));
         const entries = rows.map((row) => ({
@@ -2717,6 +2805,10 @@ window.editQuestionContent = (index) => {
     document.getElementById('m-points').value = q.points || 1;
     const explanationInput = document.getElementById('m-explanation');
     if (explanationInput) explanationInput.value = q.explanation || '';
+    document.getElementById('m-review-enabled').checked = q.reviewEnabled === true;
+    document.getElementById('m-review-start').value = q.reviewStart ?? Math.max(0, Math.floor(q.time) - 15);
+    document.getElementById('m-review-end').value = q.reviewEnd ?? Math.floor(q.time);
+    window.toggleQuestionReviewFields();
     document.getElementById('m-time').innerText = formatTime(q.time);
     document.getElementById('modal-q').classList.remove('hidden');
     document.getElementById('modal-q').classList.add('flex');
