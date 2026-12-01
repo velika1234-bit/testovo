@@ -35,7 +35,6 @@ let lastAuthUid = null;
 let isTeacher = false;
 let editingQuizId = null;
 let editingQuestionIndex = null;
-const MASTER_TEACHER_CODE = "vilidaf76";
 const ADMIN_UID = 'uNdGTBsgatZX4uOPTZqKG9qLJVZ2';
 
 let player, solvePlayer, hostPlayer;
@@ -133,13 +132,29 @@ const isAnswerCorrect = (q, value) => {
     return false;
   }
 
-  // OPEN (свободен) – приема за вярно ако има текст (оценяването е “учителско”)
+  // OPEN answers are auto-graded against the teacher's expected answer.
+  // Ignore capitalization and repeated whitespace, while preserving the answer's wording.
   if (type === 'open') {
-    return String(value ?? '').trim().length > 0;
+    const normalizeOpenAnswer = (answer) => String(answer ?? '')
+      .normalize('NFC')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .toLocaleLowerCase('bg-BG');
+    const submitted = normalizeOpenAnswer(value);
+    const acceptedAnswers = Array.isArray(correct) ? correct : [correct];
+    return submitted.length > 0 && acceptedAnswers.some((answer) => (
+      normalizeOpenAnswer(answer) === submitted
+    ));
   }
 
-  // SLIDER / NUMERIC
-  if (type === 'numeric' || type === 'slider') {
+  // ORDERING / TIMELINE answers are sequences of option indexes.
+  if (type === 'ordering' || type === 'timeline') {
+    if (!Array.isArray(value) || !Array.isArray(correct) || value.length !== correct.length) return false;
+    return value.every((item, index) => String(item) === String(correct[index]));
+  }
+
+  // SLIDER / NUMERIC / TIMELINE SLIDER
+  if (type === 'numeric' || type === 'slider' || type === 'timeline-slider') {
     const num = Number(value);
     const cnum = Number(correct);
     if (!Number.isFinite(num) || !Number.isFinite(cnum)) return false;
@@ -170,6 +185,8 @@ onAuthStateChanged(auth, async (u) => {
         myQuizzes = [];
         soloResults = [];
         liveReports = [];
+        isTeacher = false;
+        currentAccessLevel = 'trial';
         if (document.getElementById('my-quizzes-list')) renderMyQuizzes();
         if (document.getElementById('solo-results-body')) renderSoloResults();
         // --- ПОКАЗВАНЕ НА АДМИН БУТОН (само за администратор) ---
@@ -204,6 +221,11 @@ onAuthStateChanged(auth, async (u) => {
                 if (!document.getElementById('screen-welcome').classList.contains('hidden')) {
                     window.switchScreen('teacher-dashboard');
                 }
+            } else if (profileSnap.exists() && profileSnap.data().role === 'pending') {
+                isTeacher = false;
+                currentAccessLevel = 'trial';
+                window.switchScreen('welcome');
+                window.showMessage("Заявката чака одобрение. След одобрение излезте и влезте отново.", "info");
             } else if (!isAnon) {
                 window.switchScreen('welcome');
             }
@@ -385,18 +407,18 @@ window.toggleAuthMode = () => {
     const title = document.getElementById('auth-title');
     const btn = document.getElementById('auth-submit-btn');
     const toggleText = document.getElementById('auth-toggle-text');
-    const codeField = document.getElementById('auth-teacher-code-container');
+    const pendingNote = document.getElementById('auth-pending-note');
 
     if (authMode === 'register') {
-        if (title) title.innerText = "Регистрация на Учител";
+        if (title) title.innerText = "Заявка за учителски достъп";
         if (btn) btn.innerText = "Регистрирай се";
         if (toggleText) toggleText.innerHTML = 'Вече имате акаунт? <span class="underline font-black cursor-pointer">Влезте тук</span>';
-        codeField?.classList.remove('hidden');
+        pendingNote?.classList.remove('hidden');
     } else {
         if (title) title.innerText = "Вход за Учители";
         if (btn) btn.innerText = "Влез";
         if (toggleText) toggleText.innerHTML = 'Нямате акаунт? <span class="underline font-black cursor-pointer">Регистрирайте се</span>';
-        codeField?.classList.add('hidden');
+        pendingNote?.classList.add('hidden');
     }
 };
 
@@ -415,49 +437,26 @@ window.handleAuthSubmit = async () => {
 
     try {
         if (authMode === 'register') {
-            const code = document.getElementById('auth-teacher-code').value.trim();
-            if (code !== MASTER_TEACHER_CODE) return window.showMessage("Грешен код за учител!", "error");
-
+            const cred = await createUserWithEmailAndPassword(auth, email, pass);
             try {
-                const cred = await createUserWithEmailAndPassword(auth, email, pass);
                 await setDoc(doc(db, 'artifacts', finalAppId, 'users', cred.user.uid, 'settings', 'profile'), {
-                    role: 'teacher',
-                    email: email,
+                    role: 'pending',
+                    email,
                     emailNormalized: email.toLowerCase(),
                     accessLevel: 'trial',
-                    activatedAt: serverTimestamp()
+                    requestedAt: serverTimestamp()
                 });
-                window.showMessage("Успешна регистрация!");
-                window.switchScreen('teacher-dashboard');
-            } catch (innerError) {
-                if (innerError.code === 'auth/operation-not-allowed') {
-                    console.warn("Email auth disabled, falling back to anonymous teacher profile.");
-                    let anonUser = auth.currentUser;
-                    if (!anonUser) {
-                        const anonCred = await signInAnonymously(auth);
-                        anonUser = anonCred.user;
-                    }
-                    await setDoc(doc(db, 'artifacts', finalAppId, 'users', anonUser.uid, 'settings', 'profile'), {
-                        role: 'teacher',
-                        email: email + " (Guest)",
-                        emailNormalized: email.toLowerCase(),
-                        accessLevel: 'trial',
-                        activatedAt: serverTimestamp(),
-                        isFallback: true
-                    });
-                    window.showMessage("Режим 'Гост-Учител' (Операцията не е позволена, проверете Settings).", "info");
-                    window.switchScreen('teacher-dashboard');
-                } else if (innerError.code === 'permission-denied') {
-                    window.showRulesHelpModal();
-                } else {
-                    throw innerError;
-                }
+                window.showMessage("Заявката е изпратена. След одобрение излезте и влезте отново.", "info");
+                window.switchScreen('welcome');
+            } catch (profileError) {
+                if (profileError.code === 'permission-denied') window.showRulesHelpModal();
+                else throw profileError;
             }
         } else {
             try {
                 await signInWithEmailAndPassword(auth, email, pass);
+                // onAuthStateChanged routes approved teachers and pending requests safely.
                 window.showMessage("Добре дошли отново!");
-                window.switchScreen('teacher-dashboard');
             } catch (innerError) {
                 if (innerError.code === 'auth/operation-not-allowed') {
                     window.showMessage("Грешка в конфигурацията на Firebase (Auth not allowed).", "error");
@@ -471,6 +470,7 @@ window.handleAuthSubmit = async () => {
     } catch (error) {
         console.error(error);
         if (error.code === 'auth/email-already-in-use') window.showMessage("Този имейл вече се използва.", "error");
+        else if (error.code === 'auth/operation-not-allowed') window.showMessage("Регистрацията с имейл и парола не е включена във Firebase Authentication.", "error");
         else window.showMessage("Грешка при вход: " + error.message, "error");
     }
 };
@@ -2535,7 +2535,11 @@ window.updateModalFields = () => {
     } else if (type === 'boolean') {
         container.innerHTML = `<div class="grid grid-cols-2 gap-4 mt-2"><label class="flex items-center justify-center gap-4 p-4 bg-slate-50 rounded-2xl border font-black cursor-pointer"><input type="radio" name="m-correct" value="true" checked> ДА</label><label class="flex items-center justify-center gap-4 p-4 bg-slate-50 rounded-2xl border font-black cursor-pointer"><input type="radio" name="m-correct" value="false"> НЕ</label></div>`;
     } else if (type === 'open') {
-        container.innerHTML = `<input type="text" id="m-open-correct" placeholder="Верен отговор..." class="w-full p-4 bg-slate-50 rounded-2xl border font-black outline-none text-sm">`;
+        container.innerHTML = `
+            <label for="m-open-correct" class="block text-[10px] font-black uppercase text-slate-500">Очакван отговор за автоматична проверка</label>
+            <input type="text" id="m-open-correct" placeholder="Въведете еталонен отговор..." class="w-full p-4 bg-slate-50 rounded-2xl border font-black outline-none text-sm">
+            <p class="text-[10px] text-slate-400">Проверява се без разлика в главни/малки букви и излишни интервали.</p>
+        `;
     } else if (type === 'numeric' || type === 'timeline-slider') {
         container.innerHTML = `
             <div class="space-y-4">
@@ -2601,7 +2605,9 @@ window.saveQuestion = () => {
     } else if (type === 'boolean') {
         qData.correct = document.querySelector('input[name="m-correct"]:checked').value === 'true';
     } else if (type === 'open') {
-        qData.correct = document.getElementById('m-open-correct')?.value.trim().toLowerCase();
+        const expectedAnswer = document.getElementById('m-open-correct')?.value.trim();
+        if (!expectedAnswer) return window.showMessage("Въведете очакван отговор за автоматична проверка!", "error");
+        qData.correct = expectedAnswer;
     } else if (type === 'numeric' || type === 'timeline-slider') {
         const min = parseFloat(document.getElementById('m-numeric-min').value);
         const max = parseFloat(document.getElementById('m-numeric-max').value);
@@ -2802,52 +2808,88 @@ window.openAdminPanel = async function() {
       return window.showMessage("Нямате администраторски достъп.", "error");
     }
 
-    // Profile documents live at users/{uid}/settings/profile.
-    // The role filter is paired with the admin-only list rule in firestore.rules.
+    // Only admins may list approved teachers and pending registration requests.
     const teachersSnap = await getDocs(query(
       collectionGroup(db, 'settings'),
-      where('role', '==', 'teacher')
+      where('role', 'in', ['teacher', 'pending'])
     ));
     const teachers = teachersSnap.docs.filter((d) => d.id === 'profile').map((d) => {
       const profile = d.data() || {};
       return {
         uid: d.ref.parent.parent?.id || '',
         email: profile.email || 'няма имейл',
-        accessLevel: profile.accessLevel || 'full',
+        role: profile.role || 'teacher',
+        accessLevel: profile.accessLevel || 'trial',
         ref: d.ref
       };
     }).sort((a, b) => a.email.localeCompare(b.email));
 
-    const action = prompt(
-      `АДМИН ПАНЕЛ\n1) Статистика\n2) Промяна на достъп\n\nУчители: ${teachers.length}\nВъведете 1 или 2:`
-    );
+    const approvedTeachers = teachers.filter((teacher) => teacher.role === 'teacher');
+    const pendingTeachers = teachers.filter((teacher) => teacher.role === 'pending');
+    const action = prompt([
+      "АДМИН ПАНЕЛ",
+      "1) Статистика",
+      "2) Промяна на достъп",
+      "3) Одобряване на учител",
+      "",
+      "Одобрени: " + approvedTeachers.length + " · Чакат: " + pendingTeachers.length,
+      "Въведете 1, 2 или 3:"
+    ].join('\n'));
 
     if (action === '1') {
-      const byLevel = teachers.reduce((acc, t) => {
-        acc[t.accessLevel] = (acc[t.accessLevel] || 0) + 1;
+      const byLevel = approvedTeachers.reduce((acc, teacher) => {
+        acc[teacher.accessLevel] = (acc[teacher.accessLevel] || 0) + 1;
         return acc;
       }, {});
-      const statsText = `👥 Учители: ${teachers.length}\n🧪 Trial: ${byLevel.trial || 0}\n✅ Full: ${byLevel.full || 0}\n🛡️ Admin: ${byLevel.admin || 0}`;
+      const statsText = "✅ Учители: " + approvedTeachers.length
+        + "\n⌛ Чакат одобрение: " + pendingTeachers.length
+        + "\n🧪 Trial: " + (byLevel.trial || 0)
+        + "\n✅ Full: " + (byLevel.full || 0)
+        + "\n🛡️ Admin: " + (byLevel.admin || 0);
       return window.showMessage(statsText, "info");
     }
 
     if (action === '2') {
-      const listText = teachers
-        .map((t, i) => `${i + 1}) ${t.email} [${t.accessLevel}]`)
+      if (!approvedTeachers.length) return window.showMessage("Няма одобрени учители.", "info");
+      const listText = approvedTeachers
+        .map((teacher, i) => (i + 1) + ") " + teacher.email + " [" + teacher.accessLevel + "]")
         .join('\n');
-      const idxRaw = prompt(`Изберете учител:\n${listText}`);
+      const idxRaw = prompt("Изберете учител:\n" + listText);
       const idx = Number(idxRaw) - 1;
-      if (!Number.isInteger(idx) || idx < 0 || idx >= teachers.length) {
+      if (!Number.isInteger(idx) || idx < 0 || idx >= approvedTeachers.length) {
         return window.showMessage("Невалиден избор.", "error");
       }
 
-      const newLevel = (prompt("Нов достъп (trial/full/admin):", teachers[idx].accessLevel) || '').trim().toLowerCase();
+      const teacher = approvedTeachers[idx];
+      const newLevel = (prompt("Нов достъп (trial/full/admin):", teacher.accessLevel) || '').trim().toLowerCase();
       if (!['trial', 'full', 'admin'].includes(newLevel)) {
         return window.showMessage("Невалидно ниво на достъп.", "error");
       }
 
-      await updateDoc(teachers[idx].ref, { accessLevel: newLevel, accessUpdatedAt: serverTimestamp() });
-      window.showMessage(`Достъпът е обновен: ${teachers[idx].email} → ${newLevel}`, "info");
+      await updateDoc(teacher.ref, { accessLevel: newLevel, accessUpdatedAt: serverTimestamp() });
+      window.showMessage("Достъпът е обновен: " + teacher.email + " → " + newLevel, "info");
+      return;
+    }
+
+    if (action === '3') {
+      if (!pendingTeachers.length) return window.showMessage("Няма чакащи заявки.", "info");
+      const listText = pendingTeachers
+        .map((teacher, i) => (i + 1) + ") " + teacher.email)
+        .join('\n');
+      const idxRaw = prompt("Изберете заявка за одобрение:\n" + listText);
+      const idx = Number(idxRaw) - 1;
+      if (!Number.isInteger(idx) || idx < 0 || idx >= pendingTeachers.length) {
+        return window.showMessage("Невалиден избор.", "error");
+      }
+
+      const teacher = pendingTeachers[idx];
+      await updateDoc(teacher.ref, {
+        role: 'teacher',
+        accessLevel: 'trial',
+        approvedAt: serverTimestamp(),
+        accessUpdatedAt: serverTimestamp()
+      });
+      window.showMessage("Одобрена е регистрацията на " + teacher.email + ".", "info");
       return;
     }
 
@@ -2855,7 +2897,7 @@ window.openAdminPanel = async function() {
   } catch (error) {
     console.error("Admin panel error:", error);
     if (error?.code === 'permission-denied' || String(error?.message || '').includes('Missing or insufficient permissions')) {
-      window.showMessage(`❌ Липсват Firestore права за admin panel. Нужна е корекция на Security Rules. За проекта "${firebaseConfig.projectId}" изпълнете: firebase use ${firebaseConfig.projectId} && firebase deploy --only firestore:rules`, "error");
+      window.showMessage("❌ Липсват Firestore права за admin panel. Проверете Security Rules.", "error");
       return;
     }
     window.showMessage("❌ Грешка: " + (error.message || "Нямате права"), "error");
