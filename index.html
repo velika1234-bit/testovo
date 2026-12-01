@@ -253,6 +253,8 @@
                                 <button id="host-review-clip-btn" onclick="window.reviewHostVideoSegment()" class="hidden px-5 py-3 bg-amber-500 hover:bg-amber-600 text-white rounded-xl font-black uppercase text-[10px]">Прегледай откъса</button>
                                 <button id="host-review-continue-btn" onclick="window.continueHostVideo()" class="hidden px-5 py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-black uppercase text-[10px]">Продължи видеото</button>
                             </div>
+                            <p id="host-answer-reveal-status" class="hidden text-xs font-bold text-emerald-700"></p>
+                            <button id="host-answer-reveal-btn" onclick="window.closeLiveQuestionAndRevealAnswer()" class="hidden px-5 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-black uppercase text-[10px]">Затвори въпроса и покажи верния отговор</button>
                         </div>
                     </div>
                     <div id="host-setup-area" class="bg-white p-12 rounded-[3rem] text-center shadow-sm border">
@@ -344,6 +346,11 @@
                 <textarea id="m-text" placeholder="Задайте въпрос тук..." class="w-full p-6 bg-slate-50 rounded-2xl font-black border-2 outline-none text-sm resize-none" rows="3"></textarea>
                 <textarea id="m-explanation" placeholder="Обяснение след отговор (по желание)..." class="w-full p-4 bg-amber-50 rounded-2xl font-bold border-2 border-amber-100 outline-none text-xs resize-none" rows="2"></textarea>
                 <div class="p-4 bg-indigo-50 border border-indigo-100 rounded-2xl space-y-3">
+                    <label for="m-show-correct-answer-after-wrong" class="flex items-start gap-3 cursor-pointer text-xs font-black text-emerald-800">
+                        <input type="checkbox" id="m-show-correct-answer-after-wrong" class="w-5 h-5 accent-emerald-600 shrink-0">
+                        <span>Покажи верния отговор след грешен отговор</span>
+                    </label>
+                    <p class="pl-8 text-[10px] font-bold text-slate-500">В клас отговорът се разкрива след всички отговори или при приключване от учителя.</p>
                     <label for="m-review-enabled" class="flex items-start gap-3 cursor-pointer text-xs font-black text-indigo-800">
                         <input type="checkbox" id="m-review-enabled" onchange="window.toggleQuestionReviewFields()" class="w-5 h-5 accent-indigo-600 shrink-0">
                         <span>При грешен отговор предложи преглед на откъс и повторен опит</span>

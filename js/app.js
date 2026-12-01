@@ -40,6 +40,14 @@ const ADMIN_UID = 'uNdGTBsgatZX4uOPTZqKG9qLJVZ2';
 let player, solvePlayer, hostPlayer;
 let questions = [], currentQuiz = null, studentNameValue = "";
 let sessionID = "", liveActiveQIdx = -1;
+let liveQuestionClosed = false;
+let liveRevealedCorrectAnswerQIdx = -1;
+let liveRevealedCorrectAnswerText = '';
+let liveLastResult = null;
+let liveLastExplanation = '';
+let hostAnswerRevealQuestionIdx = -1;
+let hostClosedQuestionIdx = -1;
+let hostAnswerRevealInProgress = false;
 let liveWrongAnswerThreshold = 2;
 let hostReviewPlaybackActive = false;
 let hostReviewPausedAtEnd = false;
@@ -170,6 +178,36 @@ const isAnswerCorrect = (q, value) => {
 
 window.isAnswerCorrect = isAnswerCorrect;
 
+const getCorrectAnswerText = (question) => {
+  if (!question) return '';
+  const type = String(question.type || 'single').toLowerCase();
+  const correct = question.correct ?? question.answer ?? question.correctIndex ?? question.correctIndices;
+  const options = Array.isArray(question.options) ? question.options : [];
+  const optionText = (value) => {
+    const index = typeof value === 'number'
+      ? value
+      : (typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN);
+    if (Number.isInteger(index) && index >= 0 && index < options.length) return String(options[index]);
+    return String(value ?? '');
+  };
+
+  if (type === 'boolean' || type === 'tf' || type === 'truefalse') {
+    const value = toBool(correct);
+    return value === null ? String(correct ?? '') : (value ? 'Вярно' : 'Невярно');
+  }
+  if (type === 'multiple' || type === 'ordering' || type === 'timeline') {
+    const values = Array.isArray(correct) ? correct : [correct];
+    return values.map(optionText).filter(Boolean).join(', ');
+  }
+  if (type === 'open') {
+    return (Array.isArray(correct) ? correct : [correct]).map(String).filter(Boolean).join(' / ');
+  }
+  if (type === 'numeric' || type === 'slider' || type === 'timeline-slider') {
+    return String(correct ?? '');
+  }
+  return optionText(correct);
+};
+
 // --- SAFE DOM HELPERS ---
 const safeSetText = (id, text) => {
     const el = document.getElementById(id);
@@ -179,6 +217,21 @@ const safeSetText = (id, text) => {
 const safeSetHTML = (id, html) => {
     const el = document.getElementById(id);
     if (el) el.innerHTML = html;
+};
+
+const renderLiveResultFeedback = () => {
+    if (lastAnsweredIdx !== liveActiveQIdx || typeof liveLastResult !== 'boolean') return;
+    const baseMessage = liveLastResult ? "ВЕРЕН ОТГОВОР! ✨" : "ГРЕШЕН ОТГОВОР... ❌";
+    const explanationHtml = liveLastExplanation
+        ? `<div class="text-xs text-amber-200 font-bold">💡 ${escapeHTML(liveLastExplanation)}</div>`
+        : '';
+    const correctAnswerHtml = !liveLastResult
+        && window.currentLiveQ?.showCorrectAnswerAfterWrong === true
+        && liveRevealedCorrectAnswerQIdx === liveActiveQIdx
+        && liveRevealedCorrectAnswerText
+        ? `<div class="text-sm text-emerald-200 font-black">✅ Верният отговор: ${escapeHTML(liveRevealedCorrectAnswerText)}</div>`
+        : '';
+    safeSetHTML('waiting-status-text', `<div class="space-y-2"><div>${baseMessage}</div>${explanationHtml}${correctAnswerHtml}</div>`);
 };
 
 // --- AUTH LOGIC ---
@@ -892,6 +945,7 @@ const getPublicLiveQuestion = (question) => {
         points: Number.isFinite(Number(question?.points)) ? Number(question.points) : 1
     };
     if (Number.isFinite(Number(question?.time))) publicQuestion.time = Number(question.time);
+    if (question?.showCorrectAnswerAfterWrong === true) publicQuestion.showCorrectAnswerAfterWrong = true;
     if (question?.reviewEnabled === true
         && Number.isFinite(Number(question.reviewStart))
         && Number.isFinite(Number(question.reviewEnd))
@@ -935,6 +989,17 @@ const processPendingLiveAnswer = async (participantRef, participant) => {
             const session = sessionSnap.data() || {};
             const startedAtMs = session.activeQ === questionIndex ? session.qStartedAt?.toMillis?.() : null;
             const submittedAtMs = participant.pendingAt?.toMillis?.();
+            const closedAtMs = session.answersClosedQ === questionIndex
+                ? session.answersClosedAt?.toMillis?.()
+                : null;
+            if (Number.isFinite(closedAtMs) && Number.isFinite(submittedAtMs) && submittedAtMs > closedAtMs) {
+                await updateDoc(participantRef, {
+                    pendingQuestionIdx: -1,
+                    pendingAnswer: null,
+                    pendingAt: null
+                });
+                return;
+            }
             if (Number.isFinite(startedAtMs) && Number.isFinite(submittedAtMs)) {
                 reactionMs = Math.max(0, submittedAtMs - startedAtMs);
             }
@@ -997,6 +1062,9 @@ window.openLiveHost = async () => {
     hostReviewPlaybackActive = false;
     hostReviewPausedAtEnd = false;
     hostReviewEnd = 0;
+    hostAnswerRevealQuestionIdx = -1;
+    hostClosedQuestionIdx = -1;
+    hostAnswerRevealInProgress = false;
     const reviewThresholdInput = document.getElementById('host-review-threshold');
     if (reviewThresholdInput) reviewThresholdInput.value = String(liveWrongAnswerThreshold);
     window.switchScreen('live-host');
@@ -1008,7 +1076,7 @@ window.openLiveHost = async () => {
     try {
         await setDoc(getSessionRefById(sessionDocId), {
             activeQ: -1, status: 'waiting', hostId: user.uid, pin: sessionID, timestamp: serverTimestamp(),
-            totalPoints: totalPoints
+            totalPoints: totalPoints, answersClosedQ: -1, answersClosedAt: null, revealedCorrectAnswerQIdx: -1, correctAnswerText: ''
         });
     } catch(e) {
         console.error(e);
@@ -1022,6 +1090,46 @@ window.openLiveHost = async () => {
         renderHostDashboard();
     };
 
+    const maybeReleaseCorrectAnswer = async (questionIndex, force = false) => {
+        const question = currentQuiz?.q?.[questionIndex];
+        if (question?.showCorrectAnswerAfterWrong !== true
+            || questionIndex < 0
+            || hostClosedQuestionIdx === questionIndex
+            || hostAnswerRevealInProgress) return;
+
+        const answerStates = sessionParticipants.map((participant) => {
+            const answers = participant.answers || {};
+            return answers[questionIndex] ?? answers[String(questionIndex)];
+        });
+        const answeredCount = answerStates.filter((answer) => typeof answer === 'boolean').length;
+        const allSubmitted = sessionParticipants.length > 0 && answeredCount === sessionParticipants.length;
+        if (!force && !allSubmitted) return;
+
+        hostAnswerRevealInProgress = true;
+        const anyWrong = answerStates.some((answer) => answer === false);
+        const shouldReveal = force || anyWrong;
+        try {
+            await updateDoc(getSessionRefById(sessionDocId), {
+                answersClosedQ: questionIndex,
+                answersClosedAt: serverTimestamp(),
+                revealedCorrectAnswerQIdx: shouldReveal ? questionIndex : -1,
+                correctAnswerText: shouldReveal ? getCorrectAnswerText(question) : ''
+            });
+            hostClosedQuestionIdx = questionIndex;
+            hostAnswerRevealQuestionIdx = shouldReveal ? questionIndex : -1;
+            renderHostDashboard();
+        } catch (error) {
+            console.error('Could not release the correct answer:', error);
+            window.showMessage('Не успях да приключа въпроса.', 'error');
+        } finally {
+            hostAnswerRevealInProgress = false;
+        }
+    };
+
+    window.closeLiveQuestionAndRevealAnswer = () => {
+        maybeReleaseCorrectAnswer(liveActiveQIdx, true);
+    };
+
     const unsubSession = onSnapshot(getParticipantsCollection(sessionDocId), (snap) => {
         sessionParticipants = snap.docs.map((participantDoc) => ({
             ...participantDoc.data(),
@@ -1030,6 +1138,7 @@ window.openLiveHost = async () => {
         snap.docs.forEach((participantDoc) => {
             processPendingLiveAnswer(participantDoc.ref, participantDoc.data());
         });
+        maybeReleaseCorrectAnswer(liveActiveQIdx);
         renderParticipants();
     }, (error) => {
         console.error('Session participants snapshot error:', error);
@@ -1074,8 +1183,11 @@ window.initHostPlayer = () => {
                         if (qIdx !== -1 && qIdx !== liveActiveQIdx) {
                             liveActiveQIdx = qIdx;
                             hostPlayer.pauseVideo();
+                            hostClosedQuestionIdx = -1;
+                            hostAnswerRevealQuestionIdx = -1;
                             await updateDoc(getSessionRefById(sessionDocId), {
-                                activeQ: qIdx, qData: getPublicLiveQuestion(currentQuiz.q[qIdx]), status: 'active', qStartedAt: serverTimestamp()
+                                activeQ: qIdx, qData: getPublicLiveQuestion(currentQuiz.q[qIdx]), status: 'active', qStartedAt: serverTimestamp(),
+                                answersClosedQ: -1, answersClosedAt: null, revealedCorrectAnswerQIdx: -1, correctAnswerText: ''
                             });
                             renderHostDashboard();
                         }
@@ -1105,6 +1217,8 @@ const updateHostReviewControls = () => {
     const statusEl = document.getElementById('host-review-status');
     const reviewButton = document.getElementById('host-review-clip-btn');
     const continueButton = document.getElementById('host-review-continue-btn');
+    const answerStatusEl = document.getElementById('host-answer-reveal-status');
+    const closeQuestionButton = document.getElementById('host-answer-reveal-btn');
     if (!statusEl || !reviewButton || !continueButton) return;
 
     const question = currentQuiz?.q?.[liveActiveQIdx];
@@ -1146,6 +1260,36 @@ const updateHostReviewControls = () => {
 
     reviewButton.classList.toggle('hidden', !hasReviewClip || wrongCount < liveWrongAnswerThreshold || hostReviewPausedAtEnd || hostReviewPlaybackActive);
     continueButton.classList.toggle('hidden', !hostReviewPausedAtEnd);
+
+    if (answerStatusEl && closeQuestionButton) {
+        const answerQuestion = currentQuiz?.q?.[liveActiveQIdx];
+        const revealEnabled = answerQuestion?.showCorrectAnswerAfterWrong === true;
+        const answerStates = liveActiveQIdx >= 0
+            ? lastFetchedParticipants.map((participant) => {
+                const answers = participant.answers || {};
+                return answers[liveActiveQIdx] ?? answers[String(liveActiveQIdx)];
+            })
+            : [];
+        const answeredCount = answerStates.filter((answer) => typeof answer === 'boolean').length;
+        const participantTotal = lastFetchedParticipants.length;
+        const allSubmitted = participantTotal > 0 && answeredCount === participantTotal;
+        const closed = hostClosedQuestionIdx === liveActiveQIdx;
+
+        answerStatusEl.classList.toggle('hidden', !revealEnabled);
+        if (!revealEnabled) {
+            answerStatusEl.innerText = '';
+        } else if (closed && hostAnswerRevealQuestionIdx === liveActiveQIdx) {
+            answerStatusEl.innerText = 'Верният отговор е показан на учениците с грешен отговор.';
+        } else if (closed) {
+            answerStatusEl.innerText = 'Въпросът е приключен. Няма грешни отговори за разкриване.';
+        } else if (allSubmitted) {
+            answerStatusEl.innerText = 'Всички отговориха. Обработвам резултатите...';
+        } else {
+            answerStatusEl.innerText = `Предадени отговори: ${answeredCount}/${participantTotal}. Верният отговор ще се покаже след всички.`;
+        }
+        closeQuestionButton.classList.toggle('hidden',
+            !revealEnabled || participantTotal === 0 || allSubmitted || closed);
+    }
 };
 
 window.updateHostReviewThreshold = () => {
@@ -1875,6 +2019,11 @@ window.joinLiveSession = async () => {
 
         liveScore = 0;
         lastAnsweredIdx = -1;
+        liveQuestionClosed = false;
+        liveRevealedCorrectAnswerQIdx = -1;
+        liveRevealedCorrectAnswerText = '';
+        liveLastResult = null;
+        liveLastExplanation = '';
         document.getElementById('my-avatar-display').innerText = randomAvatar;
         window.tempLiveSelection = null;
 
@@ -1894,6 +2043,8 @@ window.joinLiveSession = async () => {
             liveScore = Number(participant.score) || 0;
             lastAnsweredIdx = Number.isInteger(participant.lastAnsweredIdx) ? participant.lastAnsweredIdx : -1;
             pendingLiveQuestionIdx = Number.isInteger(participant.pendingQuestionIdx) ? participant.pendingQuestionIdx : -1;
+            liveLastResult = typeof participant.lastResult === 'boolean' ? participant.lastResult : null;
+            liveLastExplanation = String(participant.lastExplanation || '');
             studentNameValue = participant.name || studentNameValue;
             window.showMessage("Върнахте се в сесията!", "info");
         } else {
@@ -1923,17 +2074,19 @@ window.joinLiveSession = async () => {
             }
             if (Number.isInteger(participant.pendingQuestionIdx)) {
                 pendingLiveQuestionIdx = participant.pendingQuestionIdx;
-            }
-            if (Number.isInteger(participant.lastAnsweredIdx) && participant.lastAnsweredIdx > lastAnsweredIdx) {
-                lastAnsweredIdx = participant.lastAnsweredIdx;
-                liveAnswerSubmitting = false;
-                if (lastAnsweredIdx === liveActiveQIdx && typeof participant.lastResult === 'boolean') {
-                    const baseMessage = participant.lastResult ? "ВЕРЕН ОТГОВОР! ✨" : "ГРЕШЕН ОТГОВОР... ❌";
-                    const explanation = escapeHTML(participant.lastExplanation || '');
-                    document.getElementById('waiting-status-text').innerHTML = explanation
-                        ? `<div class="space-y-2"><div>${baseMessage}</div><div class="text-xs text-amber-200 font-bold">💡 ${explanation}</div></div>`
-                        : baseMessage;
+                if (pendingLiveQuestionIdx === -1 && liveQuestionClosed && lastAnsweredIdx !== liveActiveQIdx) {
+                    liveAnswerSubmitting = false;
+                    safeSetText('waiting-status-text', 'Въпросът е приключен.');
                 }
+            }
+            if (Number.isInteger(participant.lastAnsweredIdx)) {
+                if (participant.lastAnsweredIdx > lastAnsweredIdx) {
+                    lastAnsweredIdx = participant.lastAnsweredIdx;
+                    liveAnswerSubmitting = false;
+                }
+                liveLastResult = typeof participant.lastResult === 'boolean' ? participant.lastResult : null;
+                liveLastExplanation = String(participant.lastExplanation || '');
+                renderLiveResultFeedback();
             }
         }, (error) => {
             console.error('Participant result listener error:', error);
@@ -1952,29 +2105,45 @@ window.joinLiveSession = async () => {
                 finalScoreDisplay.dataset.totalPoints = String(maxPoints);
                 finalScoreDisplay.innerText = `${liveScore} / ${maxPoints}`;
             } else if (d.status === 'active' && d.activeQ !== -1) {
-                if (liveActiveQIdx !== d.activeQ) {
+                const questionChanged = liveActiveQIdx !== d.activeQ;
+                if (questionChanged) {
                     liveActiveQIdx = d.activeQ;
                     liveAnswerSubmitting = false;
                     window.currentLiveQ = d.qData;
                     window.currentLiveQStartedAtMs = (typeof d.qStartedAt?.toMillis === 'function')
                         ? d.qStartedAt.toMillis()
                         : (d.qStartedAt?.seconds ? d.qStartedAt.seconds * 1000 : Date.now());
+                }
 
-                    if (pendingLiveQuestionIdx === d.activeQ || lastAnsweredIdx === d.activeQ) {
-                        document.getElementById('client-question').classList.add('hidden');
-                        document.getElementById('client-waiting').classList.remove('hidden');
-                        document.getElementById('waiting-status-text').innerText = lastAnsweredIdx === d.activeQ
-                            ? "Отговорът е приет."
-                            : "Отговорът е изпратен. Изчаква проверка от учителя...";
-                        return;
+                liveQuestionClosed = d.answersClosedQ === d.activeQ;
+                liveRevealedCorrectAnswerQIdx = d.revealedCorrectAnswerQIdx === d.activeQ ? d.activeQ : -1;
+                liveRevealedCorrectAnswerText = liveRevealedCorrectAnswerQIdx === d.activeQ
+                    ? String(d.correctAnswerText || '')
+                    : '';
+
+                const alreadySubmitted = pendingLiveQuestionIdx === d.activeQ || lastAnsweredIdx === d.activeQ;
+                if (alreadySubmitted || liveQuestionClosed) {
+                    document.getElementById('client-question').classList.add('hidden');
+                    document.getElementById('client-waiting').classList.remove('hidden');
+                    if (lastAnsweredIdx === d.activeQ) {
+                        document.getElementById('waiting-status-text').innerText = 'Отговорът е приет.';
+                    } else if (pendingLiveQuestionIdx === d.activeQ) {
+                        document.getElementById('waiting-status-text').innerText = 'Отговорът е изпратен. Изчаква проверка...';
+                    } else {
+                        document.getElementById('waiting-status-text').innerText = 'Въпросът е приключен.';
                     }
+                    renderLiveResultFeedback();
+                    return;
+                }
 
+                if (questionChanged) {
                     document.getElementById('client-question').classList.remove('hidden');
                     document.getElementById('client-waiting').classList.add('hidden');
                     document.getElementById('live-q-text-client').innerText = d.qData.text;
                     window.renderLiveQuestionUI(d.qData);
                 }
             } else {
+                liveQuestionClosed = false;
                 document.getElementById('client-question').classList.add('hidden');
                 document.getElementById('client-waiting').classList.remove('hidden');
                 document.getElementById('waiting-status-text').innerText = "Изчакай въпрос...";
@@ -2215,7 +2384,7 @@ window.renderLiveQuestionUI = (q) => {
 };
 
 window.submitLiveFinal = async (answer) => {
-    if (!user || !currentParticipantRef || liveAnswerSubmitting || lastAnsweredIdx === liveActiveQIdx || liveActiveQIdx < 0) return;
+    if (!user || !currentParticipantRef || liveAnswerSubmitting || liveQuestionClosed || lastAnsweredIdx === liveActiveQIdx || liveActiveQIdx < 0) return;
     liveAnswerSubmitting = true;
     pendingLiveQuestionIdx = liveActiveQIdx;
 
@@ -2540,18 +2709,26 @@ window.submitSoloFinal = (isCorrect) => {
     const explanationText = question?.explanation ? String(question.explanation).trim() : '';
     if (isCorrect) scoreCount += (question?.points || 1);
 
-    if (!isCorrect && question?.reviewEnabled) {
+    if (!isCorrect && (question?.reviewEnabled || question?.showCorrectAnswerAfterWrong)) {
         stopSpeechReader();
         const questionEl = document.getElementById('ind-overlay-q-text');
-        if (questionEl) questionEl.innerText = "❌ Отговорът е окончателен. Прегледай откъса, за да видиш верния отговор.";
+        if (questionEl) questionEl.innerText = "❌ Отговорът е окончателен.";
         const optionsEl = document.getElementById('ind-overlay-options');
         if (optionsEl) {
             const explanationHtml = explanationText
                 ? `<div class="p-4 bg-amber-100/10 border border-amber-200/20 rounded-xl text-sm text-amber-100">💡 ${escapeHTML(explanationText)}</div>`
                 : '';
+            const correctAnswerText = question?.showCorrectAnswerAfterWrong ? getCorrectAnswerText(question) : '';
+            const correctAnswerHtml = correctAnswerText
+                ? `<div class="p-4 bg-emerald-100/10 border border-emerald-200/20 rounded-xl text-sm text-emerald-100"><strong>Верният отговор:</strong> ${escapeHTML(correctAnswerText)}</div>`
+                : '';
+            const reviewButtonHtml = question?.reviewEnabled
+                ? `<button onclick="window.startSoloReview()" class="w-full py-4 bg-amber-500 text-white rounded-2xl font-black uppercase text-xs">Прегледай откъса (${formatTime(question.reviewStart)}–${formatTime(question.reviewEnd)})</button>`
+                : '';
             optionsEl.innerHTML = `
                 ${explanationHtml}
-                <button onclick="window.startSoloReview()" class="w-full py-4 bg-amber-500 text-white rounded-2xl font-black uppercase text-xs">Прегледай откъса (${formatTime(question.reviewStart)}–${formatTime(question.reviewEnd)})</button>
+                ${correctAnswerHtml}
+                ${reviewButtonHtml}
                 <button onclick="window.continueSoloAfterReview()" class="w-full py-4 bg-white/10 border border-white/20 text-white rounded-2xl font-black uppercase text-xs">Продължи урока</button>
             `;
         }
@@ -2745,6 +2922,7 @@ window.openQuestionModal = () => {
     if (explanationInput) explanationInput.value = '';
     const currentTime = Math.floor(player.getCurrentTime());
     document.getElementById('m-review-enabled').checked = false;
+    document.getElementById('m-show-correct-answer-after-wrong').checked = false;
     document.getElementById('m-review-start').value = Math.max(0, currentTime - 15);
     document.getElementById('m-review-end').value = currentTime;
     window.toggleQuestionReviewFields();
@@ -2843,6 +3021,9 @@ window.saveQuestion = () => {
     let qData = { time: timeVal, text, type, points: parseInt(document.getElementById('m-points').value) || 1 };
     const explanation = document.getElementById('m-explanation')?.value.trim();
     if (explanation) qData.explanation = explanation;
+    if (document.getElementById('m-show-correct-answer-after-wrong')?.checked) {
+        qData.showCorrectAnswerAfterWrong = true;
+    }
 
     if (document.getElementById('m-review-enabled')?.checked) {
         const reviewStart = Number(document.getElementById('m-review-start')?.value);
@@ -2919,6 +3100,7 @@ window.editQuestionContent = (index) => {
     document.getElementById('m-points').value = q.points || 1;
     const explanationInput = document.getElementById('m-explanation');
     if (explanationInput) explanationInput.value = q.explanation || '';
+    document.getElementById('m-show-correct-answer-after-wrong').checked = q.showCorrectAnswerAfterWrong === true;
     document.getElementById('m-review-enabled').checked = q.reviewEnabled === true;
     document.getElementById('m-review-start').value = q.reviewStart ?? Math.max(0, Math.floor(q.time) - 15);
     document.getElementById('m-review-end').value = q.reviewEnd ?? Math.floor(q.time);
