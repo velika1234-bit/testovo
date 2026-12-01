@@ -57,7 +57,9 @@ let authMode = 'login';
 let soloGameFinished = false;
 let currentQuizOwnerId = null;
 let currentParticipantRef = null;
-let participantStorageMode = 'legacy';
+let liveAnswerSubmitting = false;
+let pendingLiveQuestionIdx = -1;
+const liveResponseProcessing = new Map();
 let rulesModalShown = false;
 let sopModeEnabled = false;
 let isDiscussionMode = false;
@@ -76,10 +78,6 @@ const getTeacherQuizzesCollection = (teacherId, appId = finalAppId) => collectio
 const getSessionRefById = (id) => doc(db, 'artifacts', finalAppId, 'public', 'data', 'sessions', id);
 const getParticipantsCollection = (id) => collection(db, 'artifacts', finalAppId, 'public', 'data', 'sessions', id, 'participants');
 const getParticipantRef = (sessionId, participantId) => doc(db, 'artifacts', finalAppId, 'public', 'data', 'sessions', sessionId, 'participants', participantId);
-const getLegacyParticipantsCollection = () => collection(db, 'artifacts', finalAppId, 'public', 'data', 'participants');
-const getLegacyParticipantRef = (participantId) => doc(db, 'artifacts', finalAppId, 'public', 'data', 'participants', participantId);
-const getActiveParticipantRef = (sessionId, participantId) => participantStorageMode === 'legacy' ? getLegacyParticipantRef(participantId) : getParticipantRef(sessionId, participantId);
-
 window.tempLiveSelection = null;
 
 
@@ -867,19 +865,92 @@ window.startHostFromLibrary = async (id) => {
     await window.openLiveHost();
 };
 
-const generateNumericPin = (length = 3) => {
+const generateNumericPin = (length = 6) => {
     const min = Math.pow(10, length - 1);
     const max = Math.pow(10, length) - 1;
     return Math.floor(min + Math.random() * (max - min + 1)).toString();
 };
 
 const createUniqueSessionPin = async () => {
-    for (let i = 0; i < 20; i++) {
-        const candidate = i < 15 ? generateNumericPin(3) : generateNumericPin(4);
+    for (let i = 0; i < 50; i++) {
+        const candidate = generateNumericPin(6);
         const existingSnap = await getDoc(getSessionRefById(candidate));
         if (!existingSnap.exists()) return candidate;
     }
-    return generateNumericPin(4);
+    throw new Error("Не успях да създам уникален код за сесия.");
+};
+
+const getPublicLiveQuestion = (question) => {
+    const publicQuestion = {
+        text: String(question?.text || ''),
+        type: String(question?.type || 'single'),
+        points: Number.isFinite(Number(question?.points)) ? Number(question.points) : 1
+    };
+    if (Number.isFinite(Number(question?.time))) publicQuestion.time = Number(question.time);
+    if (Array.isArray(question?.options)) {
+        publicQuestion.options = question.options.map((option) => String(option).slice(0, 2000));
+    }
+    ['min', 'max', 'step', 'tolerance'].forEach((key) => {
+        if (Number.isFinite(Number(question?.[key]))) publicQuestion[key] = Number(question[key]);
+    });
+    return publicQuestion;
+};
+
+const processPendingLiveAnswer = async (participantRef, participant) => {
+    const questionIndex = Number(participant?.pendingQuestionIdx);
+    const participantId = participantRef.id;
+    if (!Number.isInteger(questionIndex)
+        || questionIndex < 0
+        || !currentQuiz?.q?.[questionIndex]
+        || participant.pendingQuestionIdx === -1
+        || participant.lastAnsweredIdx >= questionIndex
+        || participant.pendingAnswer === undefined
+        || participant.pendingAnswer === null) return;
+
+    const inFlight = liveResponseProcessing.get(participantId);
+    if (inFlight) return inFlight;
+
+    const processing = (async () => {
+    try {
+        const question = currentQuiz.q[questionIndex];
+        const isCorrect = isAnswerCorrect(question, participant.pendingAnswer);
+        const points = Number(question.points) || 1;
+        let reactionMs = null;
+        try {
+            const sessionSnap = await getDoc(getSessionRefById(sessionDocId));
+            const session = sessionSnap.data() || {};
+            const startedAtMs = session.activeQ === questionIndex ? session.qStartedAt?.toMillis?.() : null;
+            const submittedAtMs = participant.pendingAt?.toMillis?.();
+            if (Number.isFinite(startedAtMs) && Number.isFinite(submittedAtMs)) {
+                reactionMs = Math.max(0, submittedAtMs - startedAtMs);
+            }
+        } catch (timingError) {
+            console.warn('Could not calculate live reaction time:', timingError);
+        }
+        const updatePayload = {
+            score: (Number(participant.score) || 0) + (isCorrect ? points : 0),
+            lastAnsweredIdx: questionIndex,
+            lastResult: isCorrect,
+            pendingQuestionIdx: -1,
+            pendingAnswer: null,
+            pendingAt: null,
+            lastExplanation: String(question.explanation || '')
+        };
+        updatePayload[`answers.${questionIndex}`] = isCorrect;
+        if (reactionMs !== null) updatePayload[`reactionMs.${questionIndex}`] = reactionMs;
+        await updateDoc(participantRef, updatePayload);
+    } catch (error) {
+        console.error('Could not grade live answer:', error);
+    }
+    })();
+    liveResponseProcessing.set(participantId, processing);
+    try {
+        await processing;
+    } finally {
+        if (liveResponseProcessing.get(participantId) === processing) {
+            liveResponseProcessing.delete(participantId);
+        }
+    }
 };
 
 const renderHostSessionQRCode = (pin) => {
@@ -922,41 +993,28 @@ window.openLiveHost = async () => {
         if(e.code === 'permission-denied') window.showRulesHelpModal();
     }
 
-    participantStorageMode = 'session';
     let sessionParticipants = [];
-    let legacyParticipants = [];
 
-    const mergeAndRenderParticipants = () => {
-        const map = new Map();
-        sessionParticipants.forEach((part) => {
-            map.set(part.id, { ...part, _source: 'session' });
-        });
-        legacyParticipants.forEach((part) => {
-            if (!map.has(part.id)) map.set(part.id, { ...part, _source: 'legacy' });
-        });
-        lastFetchedParticipants = Array.from(map.values());
+    const renderParticipants = () => {
+        lastFetchedParticipants = sessionParticipants;
         renderHostDashboard();
     };
 
     const unsubSession = onSnapshot(getParticipantsCollection(sessionDocId), (snap) => {
-        sessionParticipants = snap.docs.map(d => ({ ...d.data(), id: d.id }));
-        mergeAndRenderParticipants();
+        sessionParticipants = snap.docs.map((participantDoc) => ({
+            ...participantDoc.data(),
+            id: participantDoc.id
+        }));
+        snap.docs.forEach((participantDoc) => {
+            processPendingLiveAnswer(participantDoc.ref, participantDoc.data());
+        });
+        renderParticipants();
     }, (error) => {
         console.error('Session participants snapshot error:', error);
         if (error.code === 'permission-denied') window.showRulesHelpModal();
     });
 
-    const unsubLegacy = onSnapshot(getLegacyParticipantsCollection(), (snap) => {
-        legacyParticipants = snap.docs
-            .map(d => ({ ...d.data(), id: d.id }))
-            .filter(p => p.sessionId === sessionID);
-        mergeAndRenderParticipants();
-    }, (error) => {
-        console.error('Legacy participants snapshot error:', error);
-        if (error.code === 'permission-denied') window.showRulesHelpModal();
-    });
-
-    unsubscribes.push(unsubSession, unsubLegacy);
+    unsubscribes.push(unsubSession);
 };
 
 window.initHostPlayer = () => {
@@ -983,7 +1041,7 @@ window.initHostPlayer = () => {
                             liveActiveQIdx = qIdx;
                             hostPlayer.pauseVideo();
                             await updateDoc(getSessionRefById(sessionDocId), {
-                                activeQ: qIdx, qData: JSON.parse(JSON.stringify(currentQuiz.q[qIdx])), status: 'active', qStartedAt: serverTimestamp()
+                                activeQ: qIdx, qData: getPublicLiveQuestion(currentQuiz.q[qIdx]), status: 'active', qStartedAt: serverTimestamp()
                             });
                         }
                     }, 1000);
@@ -999,10 +1057,7 @@ window.initHostPlayer = () => {
 window.deleteParticipant = async (id) => {
     if (!confirm("Сигурни ли сте, че искате да премахнете този участник?")) return;
     try {
-        await Promise.allSettled([
-            deleteDoc(getParticipantRef(sessionDocId, id)),
-            deleteDoc(getLegacyParticipantRef(id))
-        ]);
+        await deleteDoc(getParticipantRef(sessionDocId, id));
         window.showMessage("Участникът е премахнат.", "info");
     } catch (e) {
         console.error(e);
@@ -1098,8 +1153,8 @@ function renderHostDashboard() {
             <td class="py-3 px-3 font-black text-xs sm:text-sm">
                 <div class="flex items-center gap-2">
                     <span class="text-slate-300 w-5">${idx+1}.</span>
-                    <span class="text-lg">${p.avatar || '👤'}</span>
-                    <span class="truncate">${p.name}</span>
+                    <span class="text-lg">${escapeHTML(p.avatar || '👤')}</span>
+                    <span class="truncate">${escapeHTML(p.name || 'Участник')}</span>
                     ${p.riskSignals.length > 0 ? `<span class="text-[9px] font-black uppercase bg-amber-100 text-amber-700 px-2 py-1 rounded-lg">⚠ Риск</span>` : ''}
                 </div>
                 <div class="mt-1 text-[10px] text-slate-400 font-bold">Отг.: ${p.givenAnswers}/${quizQuestions.length || 0} · Точност: ${p.accuracy}%${p.bestReactionMs !== null ? ` · ⚡ ${(p.bestReactionMs / 1000).toFixed(2)}s` : ''}</div>
@@ -1195,7 +1250,20 @@ window.toggleHostLeaderboard = () => {
 window.finishLiveSession = async () => {
     if (!sessionID) return;
     try {
+        // Close submissions first, then grade any answers already queued by participants.
         await updateDoc(getSessionRefById(sessionDocId), { status: 'finished' });
+        const participantSnapshot = await getDocs(getParticipantsCollection(sessionDocId));
+        for (const participantDoc of participantSnapshot.docs) {
+            await processPendingLiveAnswer(participantDoc.ref, participantDoc.data());
+        }
+        await Promise.all(Array.from(liveResponseProcessing.values()));
+        const completedParticipants = await getDocs(getParticipantsCollection(sessionDocId));
+        lastFetchedParticipants = completedParticipants.docs.map((participantDoc) => ({
+            ...participantDoc.data(),
+            id: participantDoc.id
+        }));
+        renderHostDashboard();
+
         if (user) {
             const analytics = getClassQuestionStats();
             const highlights = getLiveSessionTeacherHighlights();
@@ -1678,6 +1746,8 @@ window.joinLiveSession = async () => {
     const pin = document.getElementById('live-pin').value.trim();
     studentNameValue = document.getElementById('live-student-name').value.trim();
     if (!pin || !studentNameValue) return window.showMessage("Име и ПИН са задължителни!", 'error');
+    if (!/^\d{6}$/.test(pin)) return window.showMessage("ПИН кодът трябва да е от 6 цифри.", 'error');
+    if (studentNameValue.length > 80) return window.showMessage("Името може да е до 80 символа.", 'error');
     try {
         if (!user) await signInAnonymously(auth);
         const sessionRef = getSessionRefById(pin);
@@ -1694,54 +1764,68 @@ window.joinLiveSession = async () => {
         document.getElementById('my-avatar-display').innerText = randomAvatar;
         window.tempLiveSelection = null;
 
-        const uid = auth.currentUser?.uid || "unknown";
+        const uid = auth.currentUser?.uid;
+        if (!uid) throw new Error("Неуспешно удостоверяване на участника.");
 
-        participantStorageMode = 'legacy';
-        const legacyPartRef = getLegacyParticipantRef(uid);
         const sessionPartRef = getParticipantRef(pin, uid);
-
-        let pSnap = await getDoc(sessionPartRef);
-        let targetRef = sessionPartRef;
-        let found = false;
+        const pSnap = await getDoc(sessionPartRef);
+        currentParticipantRef = sessionPartRef;
+        lastAnsweredIdx = -1;
+        pendingLiveQuestionIdx = -1;
+        liveAnswerSubmitting = false;
+        liveActiveQIdx = -1;
 
         if (pSnap.exists()) {
-            found = true;
-            participantStorageMode = 'session';
-        } else {
-            pSnap = await getDoc(legacyPartRef);
-            if (pSnap.exists() && pSnap.data().sessionId === pin) {
-                found = true;
-                targetRef = legacyPartRef;
-                participantStorageMode = 'legacy';
-            }
-        }
-
-        currentParticipantRef = targetRef;
-
-        if (found) {
-            const d = pSnap.data();
-            liveScore = d.score || 0;
-            studentNameValue = d.name;
+            const participant = pSnap.data();
+            liveScore = Number(participant.score) || 0;
+            lastAnsweredIdx = Number.isInteger(participant.lastAnsweredIdx) ? participant.lastAnsweredIdx : -1;
+            pendingLiveQuestionIdx = Number.isInteger(participant.pendingQuestionIdx) ? participant.pendingQuestionIdx : -1;
+            studentNameValue = participant.name || studentNameValue;
             window.showMessage("Върнахте се в сесията!", "info");
         } else {
             const participantPayload = {
-                name: studentNameValue, sessionId: pin, avatar: randomAvatar, score: 0,
-                finished: false, lastAnsweredIdx: -1, answers: {}
+                name: studentNameValue,
+                sessionId: pin,
+                avatar: randomAvatar,
+                score: 0,
+                finished: false,
+                lastAnsweredIdx: -1,
+                answers: {},
+                pendingQuestionIdx: -1,
+                pendingAnswer: null,
+                pendingAt: null
             };
-
-            try {
-                targetRef = sessionPartRef;
-                currentParticipantRef = sessionPartRef;
-                participantStorageMode = 'session';
-                await setDoc(sessionPartRef, participantPayload, { merge: true });
-            } catch (writeErr) {
-                if (writeErr?.code !== 'permission-denied') throw writeErr;
-                targetRef = legacyPartRef;
-                currentParticipantRef = legacyPartRef;
-                participantStorageMode = 'legacy';
-                await setDoc(legacyPartRef, participantPayload, { merge: true });
-            }
+            await setDoc(sessionPartRef, participantPayload);
         }
+
+        const unsubParticipant = onSnapshot(currentParticipantRef, (participantSnap) => {
+            if (!participantSnap.exists()) return;
+            const participant = participantSnap.data();
+            liveScore = Number(participant.score) || 0;
+            const finalScoreDisplay = document.getElementById('final-score-display');
+            if (finalScoreDisplay && !document.getElementById('client-finished')?.classList.contains('hidden')) {
+                const sessionTotal = Number(document.getElementById('final-score-display').dataset.totalPoints) || '?';
+                finalScoreDisplay.innerText = `${liveScore} / ${sessionTotal}`;
+            }
+            if (Number.isInteger(participant.pendingQuestionIdx)) {
+                pendingLiveQuestionIdx = participant.pendingQuestionIdx;
+            }
+            if (Number.isInteger(participant.lastAnsweredIdx) && participant.lastAnsweredIdx > lastAnsweredIdx) {
+                lastAnsweredIdx = participant.lastAnsweredIdx;
+                liveAnswerSubmitting = false;
+                if (lastAnsweredIdx === liveActiveQIdx && typeof participant.lastResult === 'boolean') {
+                    const baseMessage = participant.lastResult ? "ВЕРЕН ОТГОВОР! ✨" : "ГРЕШЕН ОТГОВОР... ❌";
+                    const explanation = escapeHTML(participant.lastExplanation || '');
+                    document.getElementById('waiting-status-text').innerHTML = explanation
+                        ? `<div class="space-y-2"><div>${baseMessage}</div><div class="text-xs text-amber-200 font-bold">💡 ${explanation}</div></div>`
+                        : baseMessage;
+                }
+            }
+        }, (error) => {
+            console.error('Participant result listener error:', error);
+            if (error.code === 'permission-denied') window.showRulesHelpModal();
+        });
+        unsubscribes.push(unsubParticipant);
 
         const unsub = onSnapshot(sessionRef, (snap) => {
             const d = snap.data(); if (!d) return;
@@ -1750,14 +1834,27 @@ window.joinLiveSession = async () => {
                 document.getElementById('client-waiting').classList.add('hidden');
                 document.getElementById('client-finished').classList.remove('hidden');
                 const maxPoints = d.totalPoints || '?';
-                document.getElementById('final-score-display').innerText = `${liveScore} / ${maxPoints}`;
+                const finalScoreDisplay = document.getElementById('final-score-display');
+                finalScoreDisplay.dataset.totalPoints = String(maxPoints);
+                finalScoreDisplay.innerText = `${liveScore} / ${maxPoints}`;
             } else if (d.status === 'active' && d.activeQ !== -1) {
                 if (liveActiveQIdx !== d.activeQ) {
                     liveActiveQIdx = d.activeQ;
+                    liveAnswerSubmitting = false;
                     window.currentLiveQ = d.qData;
                     window.currentLiveQStartedAtMs = (typeof d.qStartedAt?.toMillis === 'function')
                         ? d.qStartedAt.toMillis()
                         : (d.qStartedAt?.seconds ? d.qStartedAt.seconds * 1000 : Date.now());
+
+                    if (pendingLiveQuestionIdx === d.activeQ || lastAnsweredIdx === d.activeQ) {
+                        document.getElementById('client-question').classList.add('hidden');
+                        document.getElementById('client-waiting').classList.remove('hidden');
+                        document.getElementById('waiting-status-text').innerText = lastAnsweredIdx === d.activeQ
+                            ? "Отговорът е приет."
+                            : "Отговорът е изпратен. Изчаква проверка от учителя...";
+                        return;
+                    }
+
                     document.getElementById('client-question').classList.remove('hidden');
                     document.getElementById('client-waiting').classList.add('hidden');
                     document.getElementById('live-q-text-client').innerText = d.qData.text;
@@ -1795,8 +1892,7 @@ window.selectLiveOption = (el, val) => {
 
 window.submitLiveSingleConfirm = () => {
     if (window.tempLiveSelection === null) return;
-    const isCorrect = isAnswerCorrect(window.currentLiveQ, window.tempLiveSelection);
-    window.submitLiveFinal(isCorrect);
+    window.submitLiveFinal(window.tempLiveSelection);
 };
 
 window.selectLiveMultiple = () => {
@@ -1811,25 +1907,19 @@ window.selectLiveMultiple = () => {
 
 window.submitLiveMultipleConfirm = () => {
     const checked = Array.from(document.querySelectorAll('input[name="c-multiple"]:checked')).map(el => parseInt(el.value));
-    const isCorrect = isAnswerCorrect(window.currentLiveQ, checked);
-    window.submitLiveFinal(isCorrect);
+    window.submitLiveFinal(checked);
 };
 
 window.submitLiveOpenConfirm = () => {
-    const ans = document.getElementById('c-open-answer')?.value.trim().toLowerCase();
-    const isCorrect = isAnswerCorrect(window.currentLiveQ, ans);
-    window.submitLiveFinal(isCorrect);
+    const answer = document.getElementById('c-open-answer')?.value.trim();
+    if (!answer) return window.showMessage("Въведете отговор.", "error");
+    window.submitLiveFinal(answer);
 };
 
 window.submitLiveNumericConfirm = () => {
     const slider = document.getElementById('c-numeric-slider');
     if (!slider) return;
-    const answer = parseFloat(slider.value);
-    const q = window.currentLiveQ;
-    const correct = q.correct;
-    const tolerance = q.tolerance || 0;
-    const isCorrect = Math.abs(answer - correct) <= tolerance;
-    window.submitLiveFinal(isCorrect);
+    window.submitLiveFinal(parseFloat(slider.value));
 };
 
 window.pickLiveOrder = (el, originalIdx) => {
@@ -1858,7 +1948,7 @@ window.pickLiveTimeline = (el, originalIdx) => {
     if (result) {
         const chip = document.createElement('div');
         chip.className = 'bg-amber-600 text-white px-3 py-1.5 rounded-lg font-black text-[10px] flex items-center gap-1';
-        chip.innerHTML = `<i data-lucide="clock" class="w-3 h-3"></i> ${window.userOrderSequence.length}. ${el.innerText}`;
+        chip.innerHTML = `<i data-lucide="clock" class="w-3 h-3"></i> ${window.userOrderSequence.length}. ${escapeHTML(el.innerText)}`;
         result.appendChild(chip);
         if (window.lucide) lucide.createIcons();
     }
@@ -1880,8 +1970,7 @@ window.submitLiveTimelineConfirm = () => {
     if (!Array.isArray(window.userOrderSequence) || window.userOrderSequence.length !== q.options.length) {
         return window.showMessage('Подредете всички събития!', 'error');
     }
-    const isCorrect = isAnswerCorrect(q, window.userOrderSequence);
-    window.submitLiveFinal(isCorrect);
+    window.submitLiveFinal([...window.userOrderSequence]);
 };
 
 window.clearLiveOrdering = () => {
@@ -1897,8 +1986,7 @@ window.submitLiveOrderingConfirm = () => {
     if (!Array.isArray(window.userOrderSequence) || window.userOrderSequence.length !== q.options.length) {
         return window.showMessage('Подредете всички елементи!', 'error');
     }
-    const isCorrect = isAnswerCorrect(q, window.userOrderSequence);
-    window.submitLiveFinal(isCorrect);
+    window.submitLiveFinal([...window.userOrderSequence]);
 };
 
 window.renderLiveQuestionUI = (q) => {
@@ -1941,7 +2029,7 @@ window.renderLiveQuestionUI = (q) => {
     } else if (q.type === 'ordering') {
         const shuffled = q.options.map((o, i) => ({o, i})).sort(() => Math.random() - 0.5);
         container.innerHTML = `
-            <div id="client-ordering-pool" class="grid grid-cols-1 gap-2 mb-4">${shuffled.map(item => `<button onclick="window.pickLiveOrder(this, ${item.i})" class="client-order-item w-full p-4 bg-slate-50 border-2 border-slate-100 rounded-2xl font-black text-slate-800 text-sm">${item.o}</button>`).join('')}</div>
+            <div id="client-ordering-pool" class="grid grid-cols-1 gap-2 mb-4">${shuffled.map(item => `<button onclick="window.pickLiveOrder(this, ${item.i})" class="client-order-item w-full p-4 bg-slate-50 border-2 border-slate-100 rounded-2xl font-black text-slate-800 text-sm">${escapeHTML(item.o)}</button>`).join('')}</div>
             <div id="client-ordering-result" class="flex flex-wrap justify-center gap-2 mb-4 min-h-[40px] border-t pt-4"></div>
             <button type="button" onclick="window.clearLiveOrdering()" class="w-full py-3 bg-slate-100 text-slate-600 rounded-xl font-black uppercase text-[10px] mb-2">Изчисти</button>
         ` + btnHtml;
@@ -1952,7 +2040,7 @@ window.renderLiveQuestionUI = (q) => {
             <div class="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-800 font-black text-xs flex items-center gap-2">
                 <i data-lucide="clock" class="w-4 h-4"></i> Подредете събитията в хронологичен ред
             </div>
-            <div id="client-timeline-pool" class="grid grid-cols-1 gap-2 mb-4">${shuffled.map(item => `<button onclick="window.pickLiveTimeline(this, ${item.i})" class="client-timeline-item w-full p-4 bg-amber-50 border-2 border-amber-200 rounded-2xl font-black text-amber-800 text-sm hover:bg-amber-100 transition-all">${item.o}</button>`).join('')}</div>
+            <div id="client-timeline-pool" class="grid grid-cols-1 gap-2 mb-4">${shuffled.map(item => `<button onclick="window.pickLiveTimeline(this, ${item.i})" class="client-timeline-item w-full p-4 bg-amber-50 border-2 border-amber-200 rounded-2xl font-black text-amber-800 text-sm hover:bg-amber-100 transition-all">${escapeHTML(item.o)}</button>`).join('')}</div>
             <div id="client-timeline-result" class="flex flex-wrap justify-center gap-2 mb-4 min-h-[40px] border-t border-amber-200 pt-4"></div>
             <button type="button" onclick="window.clearLiveTimeline()" class="w-full py-3 bg-slate-100 text-slate-600 rounded-xl font-black uppercase text-[10px] mb-2">Изчисти хронологията</button>
         ` + btnHtml;
@@ -2012,42 +2100,29 @@ window.renderLiveQuestionUI = (q) => {
     }
 };
 
-window.submitLiveFinal = async (isCorrect) => {
-    if (!user || lastAnsweredIdx === liveActiveQIdx) return;
-    lastAnsweredIdx = liveActiveQIdx;
-    liveScore += isCorrect ? (window.currentLiveQ.points || 1) : 0;
+window.submitLiveFinal = async (answer) => {
+    if (!user || !currentParticipantRef || liveAnswerSubmitting || lastAnsweredIdx === liveActiveQIdx || liveActiveQIdx < 0) return;
+    liveAnswerSubmitting = true;
+    pendingLiveQuestionIdx = liveActiveQIdx;
 
     document.getElementById('client-question').classList.add('hidden');
     document.getElementById('client-waiting').classList.remove('hidden');
-    document.getElementById('waiting-status-text').innerHTML = `
-        <div class="flex flex-col items-center gap-4">
-            <div class="w-12 h-12 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin"></div>
-            <span>Изпращане на отговор...</span>
-        </div>
-    `;
-
-    const updatePayload = {
-        score: liveScore,
-        lastAnsweredIdx: liveActiveQIdx,
-        lastResult: isCorrect
-    };
-    const explanationText = window.currentLiveQ?.explanation ? String(window.currentLiveQ.explanation).trim() : '';
-    const reactionMs = window.currentLiveQStartedAtMs ? Math.max(0, Date.now() - window.currentLiveQStartedAtMs) : null;
-    updatePayload[`answers.${liveActiveQIdx}`] = isCorrect;
-    if (reactionMs !== null) updatePayload[`reactionMs.${liveActiveQIdx}`] = reactionMs;
+    document.getElementById('waiting-status-text').innerText = "Изпращане на отговор за проверка от учителя...";
 
     try {
-        if (currentParticipantRef) {
-            await updateDoc(currentParticipantRef, updatePayload);
-            const baseMsg = isCorrect ? "ВЕРЕН ОТГОВОР! ✨" : "ГРЕШЕН ОТГОВОР... ❌";
-            document.getElementById('waiting-status-text').innerHTML = explanationText
-                ? `<div class="space-y-2"><div>${baseMsg}</div><div class="text-xs text-amber-200 font-bold">💡 ${explanationText}</div></div>`
-                : baseMsg;
-        }
-    } catch (e) {
-        console.error(e);
-        document.getElementById('waiting-status-text').innerText = "Грешка при изпращане!";
-        setTimeout(() => window.submitLiveFinal(isCorrect), 2000);
+        await updateDoc(currentParticipantRef, {
+            pendingAnswer: answer,
+            pendingQuestionIdx: liveActiveQIdx,
+            pendingAt: serverTimestamp()
+        });
+    } catch (error) {
+        console.error("Live answer submission failed:", error);
+        liveAnswerSubmitting = false;
+        pendingLiveQuestionIdx = -1;
+        if (error?.code === 'permission-denied') window.showRulesHelpModal();
+        document.getElementById('client-question').classList.remove('hidden');
+        document.getElementById('client-waiting').classList.add('hidden');
+        window.showMessage("Отговорът не беше изпратен. Опитайте отново.", "error");
     }
 };
 
@@ -2207,7 +2282,7 @@ window.triggerSoloQuestion = (q) => {
         window.userOrderSequence = [];
         const shuffled = q.options.map((o, i) => ({o, i})).sort(() => Math.random() - 0.5);
         container.innerHTML = `
-            <div id="solo-ordering-pool" class="space-y-2">${shuffled.map(item => `<button onclick="window.pickSoloOrder(this, ${item.i})" class="solo-order-item w-full p-4 text-left bg-white/10 border border-white/20 rounded-2xl font-black text-white">${item.o}</button>`).join('')}</div>
+            <div id="solo-ordering-pool" class="space-y-2">${shuffled.map(item => `<button onclick="window.pickSoloOrder(this, ${item.i})" class="solo-order-item w-full p-4 text-left bg-white/10 border border-white/20 rounded-2xl font-black text-white">${escapeHTML(item.o)}</button>`).join('')}</div>
             <div id="solo-ordering-result" class="min-h-[48px] border-t border-white/20 mt-4 pt-4 flex flex-wrap gap-2"></div>
             <div class="grid grid-cols-2 gap-3">
                 <button onclick="window.clearSoloOrdering()" class="py-3 bg-slate-600 rounded-xl font-black text-xs">Изчисти</button>
@@ -2220,7 +2295,7 @@ window.triggerSoloQuestion = (q) => {
             <div class="mb-4 p-3 bg-amber-500/20 border border-amber-400 rounded-xl text-amber-200 font-black text-xs flex items-center gap-2">
                 <i data-lucide="clock" class="w-4 h-4"></i> Подредете събитията в хронологичен ред
             </div>
-            <div id="solo-timeline-pool" class="space-y-2">${shuffled.map(item => `<button onclick="window.pickSoloTimeline(this, ${item.i})" class="solo-timeline-item w-full p-4 text-left bg-amber-500/10 border border-amber-400/30 rounded-2xl font-black text-amber-100 hover:bg-amber-500/20 transition-all">${item.o}</button>`).join('')}</div>
+            <div id="solo-timeline-pool" class="space-y-2">${shuffled.map(item => `<button onclick="window.pickSoloTimeline(this, ${item.i})" class="solo-timeline-item w-full p-4 text-left bg-amber-500/10 border border-amber-400/30 rounded-2xl font-black text-amber-100 hover:bg-amber-500/20 transition-all">${escapeHTML(item.o)}</button>`).join('')}</div>
             <div id="solo-timeline-result" class="min-h-[48px] border-t border-amber-400/30 mt-4 pt-4 flex flex-wrap gap-2"></div>
             <div class="grid grid-cols-2 gap-3 mt-4">
                 <button onclick="window.clearSoloTimeline()" class="py-3 bg-slate-600 rounded-xl font-black text-xs">Изчисти</button>
