@@ -236,6 +236,24 @@
                                 <div id="participant-info" class="text-sm font-black text-slate-400 uppercase tracking-widest"><span id="host-participant-count">0</span> Участници</div>
                             </div>
                         </div>
+                        <div id="host-review-panel" class="mt-4 bg-white p-5 rounded-[2rem] shadow-sm border space-y-3">
+                            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                                <div>
+                                    <h3 class="font-black text-slate-800 text-xs uppercase">Затвърждаване с видеооткъс</h3>
+                                    <p class="text-[10px] font-bold text-slate-500 mt-1">Покажи бутона при поне зададения брой грешни отговори.</p>
+                                </div>
+                                <label for="host-review-threshold" class="flex items-center gap-2 text-[10px] font-black uppercase text-slate-500">
+                                    Праг
+                                    <input type="number" id="host-review-threshold" min="1" step="1" value="2" onchange="window.updateHostReviewThreshold()" class="w-16 p-2 text-center bg-slate-50 border-2 rounded-xl text-sm text-slate-800">
+                                    ученици
+                                </label>
+                            </div>
+                            <p id="host-review-status" class="text-xs font-bold text-indigo-700">Изчакайте въпросът да се появи във видеото.</p>
+                            <div class="flex flex-wrap gap-2">
+                                <button id="host-review-clip-btn" onclick="window.reviewHostVideoSegment()" class="hidden px-5 py-3 bg-amber-500 hover:bg-amber-600 text-white rounded-xl font-black uppercase text-[10px]">Прегледай откъса</button>
+                                <button id="host-review-continue-btn" onclick="window.continueHostVideo()" class="hidden px-5 py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-black uppercase text-[10px]">Продължи видеото</button>
+                            </div>
+                        </div>
                     </div>
                     <div id="host-setup-area" class="bg-white p-12 rounded-[3rem] text-center shadow-sm border">
                         <button onclick="window.initHostPlayer()" class="w-full py-6 bg-indigo-600 text-white rounded-2xl font-black uppercase shadow-xl">Започни Видеото</button>

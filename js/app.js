@@ -40,6 +40,10 @@ const ADMIN_UID = 'uNdGTBsgatZX4uOPTZqKG9qLJVZ2';
 let player, solvePlayer, hostPlayer;
 let questions = [], currentQuiz = null, studentNameValue = "";
 let sessionID = "", liveActiveQIdx = -1;
+let liveWrongAnswerThreshold = 2;
+let hostReviewPlaybackActive = false;
+let hostReviewPausedAtEnd = false;
+let hostReviewEnd = 0;
 let sessionDocId = "";
 let lastAnsweredIdx = -1;
 let currentVideoId = "";
@@ -889,6 +893,15 @@ const getPublicLiveQuestion = (question) => {
         points: Number.isFinite(Number(question?.points)) ? Number(question.points) : 1
     };
     if (Number.isFinite(Number(question?.time))) publicQuestion.time = Number(question.time);
+    if (question?.reviewEnabled === true
+        && Number.isFinite(Number(question.reviewStart))
+        && Number.isFinite(Number(question.reviewEnd))
+        && Number(question.reviewStart) >= 0
+        && Number(question.reviewEnd) > Number(question.reviewStart)) {
+        publicQuestion.reviewEnabled = true;
+        publicQuestion.reviewStart = Number(question.reviewStart);
+        publicQuestion.reviewEnd = Number(question.reviewEnd);
+    }
     if (Array.isArray(question?.options)) {
         publicQuestion.options = question.options.map((option) => String(option).slice(0, 2000));
     }
@@ -979,6 +992,14 @@ window.openLiveHost = async () => {
     sessionID = await createUniqueSessionPin();
     sessionDocId = sessionID;
     hostLeaderboardExpanded = false;
+    lastFetchedParticipants = [];
+    liveActiveQIdx = -1;
+    liveWrongAnswerThreshold = 2;
+    hostReviewPlaybackActive = false;
+    hostReviewPausedAtEnd = false;
+    hostReviewEnd = 0;
+    const reviewThresholdInput = document.getElementById('host-review-threshold');
+    if (reviewThresholdInput) reviewThresholdInput.value = String(liveWrongAnswerThreshold);
     window.switchScreen('live-host');
     document.getElementById('host-pin').innerText = sessionID;
     renderHostSessionQRCode(sessionID);
@@ -1038,6 +1059,18 @@ window.initHostPlayer = () => {
                         if (!hostPlayer?.getCurrentTime) return;
                         const cur = Math.floor(hostPlayer.getCurrentTime());
                         document.getElementById('host-timer').innerText = formatTime(cur);
+
+                        if (hostReviewPausedAtEnd) return;
+                        if (hostReviewPlaybackActive) {
+                            if (cur >= hostReviewEnd) {
+                                hostReviewPlaybackActive = false;
+                                hostReviewPausedAtEnd = true;
+                                hostPlayer.pauseVideo();
+                                updateHostReviewControls();
+                            }
+                            return;
+                        }
+
                         const qIdx = currentQuiz.q.findIndex(q => Math.abs(q.time - cur) <= 1);
                         if (qIdx !== -1 && qIdx !== liveActiveQIdx) {
                             liveActiveQIdx = qIdx;
@@ -1045,6 +1078,7 @@ window.initHostPlayer = () => {
                             await updateDoc(getSessionRefById(sessionDocId), {
                                 activeQ: qIdx, qData: getPublicLiveQuestion(currentQuiz.q[qIdx]), status: 'active', qStartedAt: serverTimestamp()
                             });
+                            renderHostDashboard();
                         }
                     }, 1000);
                     activeIntervals.push(i);
@@ -1068,7 +1102,86 @@ window.deleteParticipant = async (id) => {
     }
 };
 
+const updateHostReviewControls = () => {
+    const statusEl = document.getElementById('host-review-status');
+    const reviewButton = document.getElementById('host-review-clip-btn');
+    const continueButton = document.getElementById('host-review-continue-btn');
+    if (!statusEl || !reviewButton || !continueButton) return;
+
+    const question = currentQuiz?.q?.[liveActiveQIdx];
+    const reviewStart = Number(question?.reviewStart);
+    const reviewEnd = Number(question?.reviewEnd);
+    const hasReviewClip = question?.reviewEnabled === true
+        && Number.isFinite(reviewStart)
+        && Number.isFinite(reviewEnd)
+        && reviewStart >= 0
+        && reviewEnd > reviewStart;
+
+    const thresholdInput = document.getElementById('host-review-threshold');
+    const configuredThreshold = Number(thresholdInput?.value);
+    liveWrongAnswerThreshold = Number.isInteger(configuredThreshold) && configuredThreshold >= 1
+        ? configuredThreshold
+        : 2;
+    if (thresholdInput && thresholdInput.value !== String(liveWrongAnswerThreshold)) {
+        thresholdInput.value = String(liveWrongAnswerThreshold);
+    }
+
+    let wrongCount = 0;
+    if (liveActiveQIdx >= 0) {
+        wrongCount = lastFetchedParticipants.filter((participant) => {
+            const answers = participant.answers || {};
+            const answer = answers[liveActiveQIdx] ?? answers[String(liveActiveQIdx)];
+            return answer === false;
+        }).length;
+    }
+
+    if (hostReviewPausedAtEnd) {
+        statusEl.innerText = 'Откъсът приключи. Продължи видеото, когато класът е готов.';
+    } else if (liveActiveQIdx < 0) {
+        statusEl.innerText = 'Изчакайте въпросът да се появи във видеото.';
+    } else if (!hasReviewClip) {
+        statusEl.innerText = 'За този въпрос няма зададен откъс за преглед.';
+    } else {
+        statusEl.innerText = `Грешни отговори за въпроса: ${wrongCount}. Бутонът се показва при поне ${liveWrongAnswerThreshold}.`;
+    }
+
+    reviewButton.classList.toggle('hidden', !hasReviewClip || wrongCount < liveWrongAnswerThreshold || hostReviewPausedAtEnd || hostReviewPlaybackActive);
+    continueButton.classList.toggle('hidden', !hostReviewPausedAtEnd);
+};
+
+window.updateHostReviewThreshold = () => {
+    const input = document.getElementById('host-review-threshold');
+    const value = Number(input?.value);
+    liveWrongAnswerThreshold = Number.isInteger(value) && value >= 1 ? value : 2;
+    if (input) input.value = String(liveWrongAnswerThreshold);
+    updateHostReviewControls();
+};
+
+window.reviewHostVideoSegment = () => {
+    const question = currentQuiz?.q?.[liveActiveQIdx];
+    const reviewStart = Number(question?.reviewStart);
+    const reviewEnd = Number(question?.reviewEnd);
+    if (!hostPlayer?.seekTo || question?.reviewEnabled !== true || !Number.isFinite(reviewStart)
+        || !Number.isFinite(reviewEnd) || reviewStart < 0 || reviewEnd <= reviewStart) {
+        return window.showMessage('Откъсът за преглед не е зададен правилно.', 'error');
+    }
+    if (hostReviewPlaybackActive || hostReviewPausedAtEnd) return;
+    hostReviewPlaybackActive = true;
+    hostReviewEnd = reviewEnd;
+    hostPlayer.seekTo(reviewStart, true);
+    hostPlayer.playVideo();
+    updateHostReviewControls();
+};
+
+window.continueHostVideo = () => {
+    if (!hostReviewPausedAtEnd) return;
+    hostReviewPausedAtEnd = false;
+    hostPlayer?.playVideo();
+    updateHostReviewControls();
+};
+
 function renderHostDashboard() {
+    updateHostReviewControls();
     const participantsCount = lastFetchedParticipants.length;
     const countEl = document.getElementById('host-participant-count');
     if (countEl) countEl.innerText = participantsCount;
