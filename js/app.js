@@ -257,7 +257,7 @@ window.resolveTeacherUidFromCode = async (decoded) => {
     try {
         const normalizedQ = query(
             collectionGroup(db, 'settings'),
-                        where('role', '==', 'teacher'),
+            where('role', '==', 'teacher'),
             where('emailNormalized', '==', ownerEmail)
         );
         const normalizedSnap = await getDocs(normalizedQ);
@@ -270,7 +270,7 @@ window.resolveTeacherUidFromCode = async (decoded) => {
         }
         const fallbackQ = query(
             collectionGroup(db, 'settings'),
-                        where('role', '==', 'teacher'),
+            where('role', '==', 'teacher'),
             where('email', '==', ownerEmail)
         );
         const fallbackSnap = await getDocs(fallbackQ);
@@ -2800,12 +2800,11 @@ window.openAdminPanel = async function() {
       return window.showMessage("Нямате администраторски достъп.", "error");
     }
 
-    // Profiles are stored as documents named "profile" inside each user's "settings"
-    // collection. Collection-group queries target collection IDs, not document IDs,
-    // so query the "settings" collection group and constrain the document ID.
+    // Profile documents live at users/{uid}/settings/profile.
+    // The role filter is paired with the admin-only list rule in firestore.rules.
     const teachersSnap = await getDocs(query(
       collectionGroup(db, 'settings'),
-            where('role', '==', 'teacher')
+      where('role', '==', 'teacher')
     ));
     const teachers = teachersSnap.docs.map((d) => {
       const profile = d.data() || {};
