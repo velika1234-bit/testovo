@@ -219,6 +219,21 @@ const safeSetHTML = (id, html) => {
     if (el) el.innerHTML = html;
 };
 
+const renderLiveResultFeedback = () => {
+    if (lastAnsweredIdx !== liveActiveQIdx || typeof liveLastResult !== 'boolean') return;
+    const baseMessage = liveLastResult ? "ВЕРЕН ОТГОВОР! ✨" : "ГРЕШЕН ОТГОВОР... ❌";
+    const explanationHtml = liveLastExplanation
+        ? `<div class="text-xs text-amber-200 font-bold">💡 ${escapeHTML(liveLastExplanation)}</div>`
+        : '';
+    const correctAnswerHtml = !liveLastResult
+        && window.currentLiveQ?.showCorrectAnswerAfterWrong === true
+        && liveRevealedCorrectAnswerQIdx === liveActiveQIdx
+        && liveRevealedCorrectAnswerText
+        ? `<div class="text-sm text-emerald-200 font-black">✅ Верният отговор: ${escapeHTML(liveRevealedCorrectAnswerText)}</div>`
+        : '';
+    safeSetHTML('waiting-status-text', `<div class="space-y-2"><div>${baseMessage}</div>${explanationHtml}${correctAnswerHtml}</div>`);
+};
+
 // --- AUTH LOGIC ---
 onAuthStateChanged(auth, async (u) => {
     const incomingUid = u?.uid || null;
@@ -930,6 +945,7 @@ const getPublicLiveQuestion = (question) => {
         points: Number.isFinite(Number(question?.points)) ? Number(question.points) : 1
     };
     if (Number.isFinite(Number(question?.time))) publicQuestion.time = Number(question.time);
+    if (question?.showCorrectAnswerAfterWrong === true) publicQuestion.showCorrectAnswerAfterWrong = true;
     if (question?.reviewEnabled === true
         && Number.isFinite(Number(question.reviewStart))
         && Number.isFinite(Number(question.reviewEnd))
